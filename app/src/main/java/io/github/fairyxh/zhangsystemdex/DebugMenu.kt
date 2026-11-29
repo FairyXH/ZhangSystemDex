@@ -14,7 +14,7 @@ import io.github.fairyxh.zhangsystemdex.modules.MiuiTuningModule
 import io.github.fairyxh.zhangsystemdex.modules.PowerManagerModule
 import io.github.fairyxh.zhangsystemdex.modules.ServerModeModule
 import io.github.fairyxh.zhangsystemdex.modules.ServiceGuardModule
-import io.github.fairyxh.zhangsystemdex.modules.SkipMountGuardModule
+// SkipMountGuardModule import removed 2026-11-28 (module deleted)
 import io.github.fairyxh.zhangsystemdex.modules.StorageIsolationModule
 import io.github.fairyxh.zhangsystemdex.modules.ThermalModule
 import io.github.fairyxh.zhangsystemdex.core.power.PowerOptimizer
@@ -160,8 +160,8 @@ object DebugMenu {
                     }
                 }
                 21 -> {
-                    val removed = SkipMountGuardModule(ctx).runOnce()
-                    Logger.i("DebugMenu", "模块目录防护检查完成，删除残留文件 $removed 个")
+                    // 2026-11-28 移除：SkipMountGuardModule 已删除，此处不再执行删除。
+                    Logger.w("DebugMenu", "21: 挂载防护已移除（自挂载模式下 skip_mount 受保护，不做任何删除）")
                 }
                 27 -> {
                     val cleaner = RubbishCleaner(ctx.config)

@@ -211,9 +211,8 @@ class ConfigManager(private val modDir: String) {
         if (switches["bt_offload_guard_enable"] == null) {
             missing.add("bt_offload_guard_enable=true\t# Dex 蓝牙 offload 守护（替代旧 bt_offload_fix.sh）")
         }
-        if (switches["skip_mount_guard_enable"] == null) {
-            missing.add("skip_mount_guard_enable=true\t# 模块目录防护：自动删除 skip_mount 等残留文件（防止系统挂载被跳过）")
-        }
+        // 2026-11-28 移除：skip_mount_guard_enable 已废弃（SkipMountGuardModule 删除）。
+        // 不再在配置缺失时追加该键 —— 追加行为会让旧配置文件重新长出这个开关。
         if (switches["module_appops_auth_enable"] == null) {
             missing.add("module_appops_auth_enable=false\t# 为模块挂载 App 授权 AppOps（仅处理模块目录 APK）")
         }
@@ -567,7 +566,7 @@ class ConfigManager(private val modDir: String) {
             "read_game_list_enable",
             "miui_tuning_enable",
             "module_appops_auth_enable",
-            "skip_mount_guard_enable",
+            // "skip_mount_guard_enable" 已于 2026-11-28 删除（模块自挂载，skip_mount 受保护）
             "game_oom_protect_enable",
             "oom_protect_enable",
             "power_charging_release",
@@ -636,7 +635,7 @@ class ConfigManager(private val modDir: String) {
             "net_turbo_enable" to "Net Turbo Pro 网络调优：移动数据/Wi-Fi/热点队列、缓冲与中断亲和（低进程创建模式）",
             "only_base_enable" to "Doze 白名单使用内置规则（false=读取 doze.conf）",
             "read_game_list_enable" to "自动读取 MIUI/欧加游戏列表",
-            "skip_mount_guard_enable" to "模块目录防护：自动删除 skip_mount 等残留文件（防止系统挂载被跳过）",
+            // "skip_mount_guard_enable" 已于 2026-11-28 删除（模块自挂载，skip_mount 受保护）
             "game_oom_protect_enable" to "保护游戏进程 Oom=-500（钳制上限 -500），不被系统频繁杀死；绝不动系统核心进程",
             "oom_protect_enable" to "OOM 保护名单：模块内置应用按「守护/OOM」逐项开关（含无障碍/通知组件者强制）；保活名单应用自动纳入；oom_score_adj 钳制到 -500（绝不触碰 system_server 等系统进程）",
             "accelerometer_rotation_enable" to "加速计自动旋转：每周期强制禁用自动旋转",

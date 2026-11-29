@@ -36,7 +36,7 @@ import io.github.fairyxh.zhangsystemdex.modules.PowerManagerModule
 import io.github.fairyxh.zhangsystemdex.modules.ServerModeModule
 import io.github.fairyxh.zhangsystemdex.modules.ServiceGuardModule
 import io.github.fairyxh.zhangsystemdex.modules.ShizukuModule
-import io.github.fairyxh.zhangsystemdex.modules.SkipMountGuardModule
+// SkipMountGuardModule import removed 2026-11-28 (module deleted)
 import io.github.fairyxh.zhangsystemdex.modules.StorageIsolationModule
 import io.github.fairyxh.zhangsystemdex.modules.SystemTuningModule
 import io.github.fairyxh.zhangsystemdex.modules.ThermalModule
@@ -429,10 +429,11 @@ object Main {
             ) {
                 BtOffloadGuardModule(ctx)
             },
-            // 防护类功能：不受 powersave_enable 影响（省电模式不关闭防护）
-            ModuleEntry("skip_mount_guard", { sw.switch("skip_mount_guard_enable") }, label = "挂载防护", desc = "删除 skip_mount 等残留文件") {
-                SkipMountGuardModule(ctx)
-            },
+            // 2026-11-28 移除：挂载防护（SkipMountGuardModule）已删除。
+            // 原因：本模块改为自挂载，skip_mount 是必须长期保留的静态所有权声明
+            // （KSU: "If exists, KernelSU will NOT mount your system folder"），
+            // 不是需要清除的残留。守护线程每 10s 删除它，与自挂载直接冲突。
+            // 用户明确要求：不设开关，不碰 skip_mount，不删也不创建。
             // 在线规则订阅：定时拉取用户配置的规则直链（多套），失败不影响主清理。
             ModuleEntry(
                 "online_rules", { sw.switch("online_rules_enable") },

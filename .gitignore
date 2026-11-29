@@ -38,3 +38,6 @@ __pycache__/
 
 # Agent 临时工作区（不提交）
 /.tmp_work/
+
+# Kotlin 编译缓存
+.kotlin/

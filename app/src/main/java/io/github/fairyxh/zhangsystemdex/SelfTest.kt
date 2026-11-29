@@ -30,7 +30,7 @@ import io.github.fairyxh.zhangsystemdex.modules.MiuiTuningModule
 import io.github.fairyxh.zhangsystemdex.modules.PowerManagerModule
 import io.github.fairyxh.zhangsystemdex.modules.ServiceGuardModule
 import io.github.fairyxh.zhangsystemdex.modules.ShizukuModule
-import io.github.fairyxh.zhangsystemdex.modules.SkipMountGuardModule
+// SkipMountGuardModule import removed 2026-11-28 (module deleted)
 import io.github.fairyxh.zhangsystemdex.modules.StorageIsolationModule
 import io.github.fairyxh.zhangsystemdex.modules.ThermalModule
 import io.github.fairyxh.zhangsystemdex.core.rubbish.CleanRule
@@ -408,20 +408,11 @@ object SelfTest {
             s.add("模块.Thermal.applyMask", Status.FAIL, t.message ?: "")
         }
 
-        // SkipMountGuard: residual module-dir files (skip_mount etc.) must be removed.
-        try {
-            val before = File(ctx.modDir, "skip_mount").exists()
-            val removed = SkipMountGuardModule(ctx).runOnce()
-            val after = File(ctx.modDir, "skip_mount").exists()
-            val ok = !after && removed == (if (before) 1 else 0)
-            s.add(
-                "模块.SkipMountGuard.runOnce",
-                if (ok) Status.PASS else Status.FAIL,
-                "before=$before removed=$removed after=$after"
-            )
-        } catch (t: Throwable) {
-            s.add("模块.SkipMountGuard.runOnce", Status.FAIL, t.message ?: "")
-        }
+        // 2026-11-28 移除：SkipMountGuardModule 已删除。
+        // 该自检项原先会真实执行删除（不是只检查），是本模块的第二个删除入口，
+        // 且把"删除成功"写成 PASS 判据。自挂载要求 skip_mount 长期存在，
+        // 因此整段移除，不再有自检项执行任何与 skip_mount 相关的删除动作。
+        // 注：不保留恒 PASS 的空壳项，避免"看似有防护其实没有"的误导。
 
         // Storage isolation: SAFETY-GATED (moves/deletes user data).
         val isoOn = ctx.config.switch("storage_isolation_enable")

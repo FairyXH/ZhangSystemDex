@@ -27,6 +27,18 @@ class AccelerometerRotationModule(ctx: DexContext) : DaemonLoop(ctx, 30_000L) {
 
     companion object {
         private const val PREF_KEY = "accelerometer_rotation_enable"
+
+        /** 周期重施间隔（原 600_000L = 10 分钟）。
+         *
+         * 旋转对用户是高敏感交互：窗口期内被 ColorOS 快捷面板、视频/游戏全屏、分屏
+         * 改回 1 后，最长要等 10 分钟才纠正，表现为“锁旋转间歇失效”。
+         * 降到 30s（与 tick 同级）后下一轮即纠正。值已在位时不写（见
+         * applyRotationSystem 的 current != "0" 短路），稳态下无额外写入。
+         */
+        private const val REAPPLY_INTERVAL_MS = 30_000L
+
+        /** 写入失败后的重试间隔（与 tick 同级，下轮即试）。 */
+        private const val RETRY_INTERVAL_MS = 30_000L
     }
 
     override fun onStart() {
@@ -38,8 +50,8 @@ class AccelerometerRotationModule(ctx: DexContext) : DaemonLoop(ctx, 30_000L) {
         val enabled = ctx.config.switch(PREF_KEY)
         val now = System.currentTimeMillis()
         // 状态跃迁、失败短重试、周期重施，三者任一命中即应用。
-        val shortRetry = lastFailAt > 0 && now - lastFailAt >= 30_000L
-        if (enabled != lastEnabled || shortRetry || now - lastAppliedAt >= 600_000L) {
+        val shortRetry = lastFailAt > 0 && now - lastFailAt >= RETRY_INTERVAL_MS
+        if (enabled != lastEnabled || shortRetry || now - lastAppliedAt >= REAPPLY_INTERVAL_MS) {
             applyRotationSetting(enabled)
         } else {
             // 未到重施窗口也要上报 tick，保持 overview 的 lastTickAgoMs 新鲜。

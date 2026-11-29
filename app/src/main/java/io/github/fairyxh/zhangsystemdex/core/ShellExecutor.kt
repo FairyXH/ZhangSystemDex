@@ -42,6 +42,28 @@ object ShellExecutor {
      * Watchdog 15s → 杀死 system_server。串行化把峰值压到最低。
      */
     private const val MAX_CONCURRENT = 1
+    /**
+     * 轻命令（settings / getprop 等）的独立并发槽。
+     *
+     * ## 为什么必须拆（2026-11-29 真机实测事故）
+     *
+     * 原实现所有命令共用一个 Semaphore（MAX_CONCURRENT=1）。daemon 有 20+ 个
+     * 循环线程，其中 OomProtect(5s) / KeepAlive(15s) / IncidentWatch(15s) 等
+     * 高频线程持续发起 dumpsys、cmd package 这类秒级到十几秒的重命令。单槽被
+     * 它们长期占住后，settings put system accelerometer_rotation 0 这种只要
+     * 50ms 的轻命令也要排队、tryAcquire(20s) 连续超时返回 -1，上层据此判定
+     * 「写入失败」并不断 30s 重试。
+     *
+     * 现场证据（设备 pid 4878）：7 个模块线程同时 wchan=futex_wait；
+     * AccelerometerRotationModule 的 tickCount 正常递增（3→5），但 lastAction
+     * 恒为「失败（30s后重试）」、accelerometer_rotation 始终为 1；而同一
+     * root/ksu context 手工 settings put 只需 56ms 且成功。
+     *
+     * 拆开后：轻命令只与轻命令竞争，不再被重命令拖住。重命令仍然严格串行
+     * ——那是 2026-10-06 软重启事故后把 MAX_CONCURRENT 从 2 收紧到 1 的原因
+     * （保护 system_server Binder 池），这个不动。
+     */
+    private const val MAX_CONCURRENT_LIGHT = 1
     /** 两次新调用之间的最小间隔（毫秒）。 */
     private const val MIN_INTERVAL_MS = 300L
     /** 内存吃紧时的间隔（毫秒）。 */
@@ -67,7 +89,15 @@ object ShellExecutor {
      */
     private const val ACQUIRE_TIMEOUT_MS = 20_000L
 
-    private val semaphore = java.util.concurrent.Semaphore(MAX_CONCURRENT)
+    /** 重命令闸门（dumpsys / cmd / pm / am / service / settings）：严格串行。 */
+    private val heavySemaphore = java.util.concurrent.Semaphore(MAX_CONCURRENT)
+
+    /** 轻命令闸门：与重命令解耦，避免被其长时间占用。 */
+    private val lightSemaphore = java.util.concurrent.Semaphore(MAX_CONCURRENT_LIGHT)
+
+    /** 按命令类型选闸门。 */
+    private fun semaphoreFor(cmd: String): java.util.concurrent.Semaphore =
+        if (isHeavyCommand(cmd)) heavySemaphore else lightSemaphore
     private val gateLock = Any()
     @Volatile private var lastLaunchMs = 0L
     /** 闸门等待超时累计次数（仅用于限频告警，避免刷屏）。 */
@@ -152,8 +182,9 @@ object ShellExecutor {
         // ① 并发闸门：最多 MAX_CONCURRENT 个 shell 同时运行。
         //    **必须带超时**：无限等待会让一次异常持锁演变成全局永久挂死
         //    （2026-10-22 WebUI 后端无响应事故的直接原因，详见 ACQUIRE_TIMEOUT_MS）。
+        val sem = semaphoreFor(cmd)
         try {
-            if (!semaphore.tryAcquire(ACQUIRE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            if (!sem.tryAcquire(ACQUIRE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 // 闸门长时间被占用：本次按失败返回，但不抛出、不阻塞调用方。
                 gateSkips++
                 if (gateSkips % 20 == 1L) {
@@ -183,7 +214,7 @@ object ShellExecutor {
             }
             return r
         } finally {
-            semaphore.release()
+            sem.release()
         }
     }
 

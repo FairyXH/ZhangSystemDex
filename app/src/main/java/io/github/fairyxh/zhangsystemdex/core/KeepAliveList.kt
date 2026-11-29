@@ -41,7 +41,13 @@ object KeepAliveList {
 
     /** 内置默认保活包名（用户指定：通知滤盒 + Operit AI）。 */
     val DEFAULT_PACKAGES: Map<KeepAliveKind, List<String>> = mapOf(
-        KeepAliveKind.NOTIFICATION to listOf("com.catchingnow.np", "com.ai.assistance.operit"),
+        KeepAliveKind.NOTIFICATION to listOf(
+            "app.operit",
+            "app.operit.accessibility",
+            "com.ai.assistance.operit",
+            "com.ai.assistance.operit.accessibility",
+            "com.catchingnow.np",
+        ),
         KeepAliveKind.ACCESSIBILITY to emptyList(),
     )
 

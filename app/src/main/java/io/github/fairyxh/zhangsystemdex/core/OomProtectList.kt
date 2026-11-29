@@ -36,7 +36,10 @@ object OomProtectList {
      *   - `moe.shizuku.privileged.api`  Shizuku（含其 999/root 服务进程）
      */
     val DEFAULT_PACKAGES: List<String> = listOf(
+        "app.operit",
+        "app.operit.accessibility",
         "com.ai.assistance.operit",
+        "com.ai.assistance.operit.accessibility",
         "com.catchingnow.np",
         "com.omarea.vtools",
         "li.songe.gkd",

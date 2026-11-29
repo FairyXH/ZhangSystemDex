@@ -705,7 +705,11 @@ class ConfigManager(private val modDir: String) {
 
         /** Original module doze.conf shipped with the module, used as the default white list. */
         const val DEFAULT_DOZE_CONF =
-            "+bin.mt.plus\n" +
+            "+app.operit\n" +
+                "+app.operit.accessibility\n" +
+                "+com.ai.assistance.operit\n" +
+                "+com.ai.assistance.operit.accessibility\n" +
+                "+bin.mt.plus\n" +
                 "+meow.helper\n" +
                 "+rikka.appops\n" +
                 "+bin.mt.termex\n" +
@@ -840,7 +844,12 @@ class ConfigManager(private val modDir: String) {
                 "com.tencent.tmgp.pubgmhd\n"
 
         const val DEFAULT_HMA_MORE_BLACK =
-            "# user blacklist: one package name per line, appended to the hidden list\n"
+            "# user blacklist: one package name per line, appended to the hidden list\n" +
+                "# 用户指定默认（新旧包名并存）：\n" +
+                "app.operit\n" +
+                "app.operit.accessibility\n" +
+                "com.ai.assistance.operit\n" +
+                "com.ai.assistance.operit.accessibility\n"
 
         /**
          * Packages the power subsystem may restrict in the background.

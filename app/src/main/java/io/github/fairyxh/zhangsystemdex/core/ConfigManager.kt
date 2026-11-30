@@ -704,11 +704,16 @@ class ConfigManager(private val modDir: String) {
         val SWITCH_DEFAULTS: Map<String, Boolean> = SWITCH_DESCRIPTIONS.keys.associateWith { it in SPECIAL_DEFAULT_TRUE }
 
         /** Original module doze.conf shipped with the module, used as the default white list. */
-        const val DEFAULT_DOZE_CONF =
-            "+app.operit\n" +
-                "+app.operit.accessibility\n" +
-                "+com.ai.assistance.operit\n" +
-                "+com.ai.assistance.operit.accessibility\n" +
+        /**
+         * Doze 白名单默认内容。
+         *
+         * 内置项来自 [BuiltinPackages]（单一真源），后面的 `+xxx` 是该场景
+         * 专属的额外条目（历史母版遗留），两者拼接而成。
+         *
+         * 注意：必须用 `val` 而非 `const val`——拼接单例成员无法在编译期求值。
+         */
+        val DEFAULT_DOZE_CONF: String =
+            BuiltinPackages.renderDoze("doze") +
                 "+bin.mt.plus\n" +
                 "+meow.helper\n" +
                 "+rikka.appops\n" +
@@ -843,13 +848,10 @@ class ConfigManager(private val modDir: String) {
                 "com.tencent.tmgp.sgame\n" +
                 "com.tencent.tmgp.pubgmhd\n"
 
-        const val DEFAULT_HMA_MORE_BLACK =
+        val DEFAULT_HMA_MORE_BLACK: String =
             "# user blacklist: one package name per line, appended to the hidden list\n" +
-                "# 用户指定默认（新旧包名并存）：\n" +
-                "app.operit\n" +
-                "app.operit.accessibility\n" +
-                "com.ai.assistance.operit\n" +
-                "com.ai.assistance.operit.accessibility\n"
+                "# 内置默认（来自 BuiltinPackages，无条件生效）：\n" +
+                BuiltinPackages.renderPlain("hma")
 
         /**
          * Packages the power subsystem may restrict in the background.

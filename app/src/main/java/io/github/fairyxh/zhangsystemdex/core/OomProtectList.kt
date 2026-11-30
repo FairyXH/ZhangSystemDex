@@ -28,25 +28,13 @@ object OomProtectList {
     const val FILE_NAME = "oom_protect.conf"
 
     /**
-     * 内置默认包名（用户指定）：
-     *   - `com.ai.assistance.operit`    Operit AI
-     *   - `com.catchingnow.np`          通知滤盒
-     *   - `com.omarea.vtools`           Scene
-     *   - `li.songe.gkd`                GKD
-     *   - `moe.shizuku.privileged.api`  Shizuku（含其 999/root 服务进程）
+     * 内置默认 OOM 保护包名。
+     *
+     * 单一真源：[BuiltinPackages]。此处不再重复维护包名列表。
      */
-    val DEFAULT_PACKAGES: List<String> = listOf(
-        "app.operit",
-        "app.operit.accessibility",
-        "com.ai.assistance.operit",
-        "com.ai.assistance.operit.accessibility",
-        "com.catchingnow.np",
-        "com.omarea.vtools",
-        "li.songe.gkd",
-        "moe.shizuku.privileged.api",
-    )
+    val DEFAULT_PACKAGES: List<String> = BuiltinPackages.of("keepalive")
 
-    /** 兼容旧调用点：第一个默认包名。 */
+    /** 兼容旧调用点：第一个默认包名（指向 Operit AI）。 */
     const val DEFAULT_PACKAGE = "com.ai.assistance.operit"
 
     /** 默认文件内容（带说明注释）。 */
@@ -81,28 +69,28 @@ object OomProtectList {
     fun effectivePackages(rootDir: File): List<String> {
         val out = LinkedHashSet<String>()
         out.addAll(read(rootDir))
+        // 内置项无条件参与 OOM 保护：用户清空 oom_protect.conf 也不影响。
+        out.addAll(BuiltinPackages.of("keepalive"))
         // 保活名单（通知/无障碍）里的**用户自选**应用自动纳入 OOM 保护。
         //
-        // 注意：`KeepAliveList.read()` 会把「启用内置守护」的模块内置应用（默认全开
-        // 45 个）union 进来。但内置应用的 OOM 保护必须由 `builtin_guard.conf`
-        // 独立决定（**可选**，仅强制/勾选者）。因此这里**剔除内置应用**，避免
-        // 「守护开关」误把全部内置应用拖入 OOM 保护（用户需求 2026-10-06）。
-        val builtinAll = try {
-            BuiltinConfig.allPackages(rootDir).toHashSet()
-        } catch (_: Throwable) {
-            emptySet()
-        }
+        // ## 语义变更（2026-11-30）
+        //
+        // 旧实现把 `system/app/` 下的模块内置应用从保活并集中**剔除**，理由是最初
+        // 想把「OOM 保护」与「内置守护」解耦，允许用户逐应用关闭内置应用的 OOM。
+        //
+        // 现改为「内置无条件参与」：保活名单里的应用天然需要长期存活（否则权限就掉），
+        // 因此**不再剔除任何内置应用**，保活并集直接全量纳入 OOM 保护。
+        // 这样也消除了 `guard` / `oom` 两套开关的语义交叉。
         for (kind in KeepAliveKind.entries) {
             try {
-                out.addAll(KeepAliveList.read(rootDir, kind).filter { it !in builtinAll })
+                out.addAll(KeepAliveList.read(rootDir, kind))
             } catch (t: Throwable) {
                 Logger.w("OomProtectList", "合并 ${kind.fileName} 失败: ${t.message}")
             }
         }
-        // 模块内置应用：**可选** OOM 保护。声明了无障碍/通知组件的强制保护，
-        // 其余按 `builtin_guard.conf` 的勾选（用户需求 2026-10-06）。
+        // 模块内置应用（system/app/）：无条件参与 OOM 保护。
         try {
-            out.addAll(BuiltinConfig.oomPackages(rootDir))
+            out.addAll(BuiltinConfig.allPackages(rootDir))
         } catch (t: Throwable) {
             Logger.w("OomProtectList", "合并内置应用失败: ${t.message}")
         }
@@ -115,7 +103,8 @@ object OomProtectList {
      * 强制/勾选 OOM 保护仍然生效（用户要求）。
      */
     fun builtinPackages(rootDir: File): List<String> = try {
-        BuiltinConfig.oomPackages(rootDir)
+        // 内置无条件参与：全部内置应用都在内（不再按 oom 勾选过滤）。
+        BuiltinConfig.allPackages(rootDir)
     } catch (t: Throwable) {
         Logger.w("OomProtectList", "读取内置应用失败: ${t.message}")
         emptyList()

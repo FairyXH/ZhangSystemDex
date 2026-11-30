@@ -65,8 +65,23 @@ object BuiltinConfig {
         return out
     }
 
-    /** 某内置应用的守护开关（默认 true）。 */
-    fun isGuardEnabled(rootDir: File, pkg: String): Boolean = entries(rootDir)[pkg]?.guard ?: true
+    /**
+     * 某内置应用的守护开关。
+     *
+     * ## 语义变更（2026-11-30，用户明确要求）
+     *
+     * **内置无论如何都参与执行，外部用户配置不决定内置行为。**
+     *
+     * 旧实现读 `builtin_guard.conf` 的 `guard=0` 允许把某个内置应用从
+     * Doze / 多任务 Lock / 通知与无障碍保活中整体摘除。这带来两个问题：
+     *   1. 一个被误编辑的文件就能让 Operit 自身失去保活（而保活正是本模块的核心）；
+     *   2. `guard` 与 `OOM` 两套开关语义交叉，`OomProtectList` 还得反向剔除
+     *      内置应用才能避免「守护开关误拖入 OOM」，逻辑越绕越易错。
+     *
+     * 现在：**恒为 true**。`builtin_guard.conf` 的 `guard` 列仍会被解析并回显
+     * （WebUI 兼容），但不再影响实际执行结果。
+     */
+    fun isGuardEnabled(rootDir: File, pkg: String): Boolean = true
 
     /** 某内置应用的 OOM 勾选（默认 false，不含强制判定）。 */
     fun isOomChecked(rootDir: File, pkg: String): Boolean = entries(rootDir)[pkg]?.oom ?: false

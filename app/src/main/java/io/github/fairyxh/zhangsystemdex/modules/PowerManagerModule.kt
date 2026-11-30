@@ -3,6 +3,7 @@ package io.github.fairyxh.zhangsystemdex.modules
 import io.github.fairyxh.zhangsystemdex.core.AppListProvider
 import io.github.fairyxh.zhangsystemdex.core.BuiltinApps
 import io.github.fairyxh.zhangsystemdex.core.BuiltinConfig
+import io.github.fairyxh.zhangsystemdex.core.BuiltinPackages
 import io.github.fairyxh.zhangsystemdex.core.ConfigManager
 import io.github.fairyxh.zhangsystemdex.core.DaemonLoop
 import io.github.fairyxh.zhangsystemdex.core.DexContext
@@ -163,6 +164,8 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
             result.addAll(GameListProvider.refresh(true))
         }
         result.addAll(xposedModules)
+        // 内置项无条件生效：不因 doze.conf 内容或 only_base_enable 开关而缺失。
+        result.addAll(BuiltinPackages.of("doze"))
         return result.toList()
     }
 

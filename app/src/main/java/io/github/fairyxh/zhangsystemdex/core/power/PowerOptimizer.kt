@@ -1,5 +1,7 @@
 package io.github.fairyxh.zhangsystemdex.core.power
 
+import io.github.fairyxh.zhangsystemdex.core.BuiltinPackages
+
 import io.github.fairyxh.zhangsystemdex.core.ConfigManager
 import io.github.fairyxh.zhangsystemdex.core.DaemonLoop
 import io.github.fairyxh.zhangsystemdex.core.DexContext
@@ -180,6 +182,8 @@ class PowerOptimizer(
             }
         } catch (_: Throwable) {
         }
+        // 内置项无条件生效：即使用户删掉 doze.conf 里内置行，也在这里补回。
+        out.addAll(BuiltinPackages.of("doze"))
         return out
     }
 

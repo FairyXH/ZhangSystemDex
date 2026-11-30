@@ -236,6 +236,10 @@ object IncrementalTargetList {
             val inline = trimmed.substringAfter('#', "").trim()
 
             if (!OomProtectList.isValidPackage(pkg)) continue
+            // 内置包：即使原本就在 target 列表里，也直接丢弃（不重建、不保留）。
+            // 这是「从 hmspush / tricky_store 配置中忽略内置应用」的落地点：
+            // 下一轮 sync 会把历史遗留的内置条目从文件里清掉。
+            if (BuiltinPackages.isBuiltin(pkg)) continue
             if (!existing.contains(pkg)) continue
 
             if (!seen.add(pkg)) {
@@ -287,6 +291,23 @@ object IncrementalTargetList {
     ): SyncResult {
         spec.dir.mkdirs()
 
+        // ## 内置包名排除（2026-11-30 语义）
+        //
+        // hmspush / tricky_store 的目标列表本质上是「要被伪装的第三方应用」名单。
+        // 内置应用（Operit 全系、通知滤盒、Scene、GKD、Shizuku、MT 管理器等）
+        // 都是**需要正常运行**的工具，把它们塞进伪装目标列表只会导致自身被
+        // 拦截/降权（Operit 被 hmspush 伪装后无障碍服务会异常掉线）。
+        //
+        // 因此：候选集与已安装集都先剔内置包，**双端剔除**才能同时阻止：
+        //   1. 新候选被写入（candidates 过滤）；
+        //   2. 已有条目被当成「仍安装」而保留（installed 过滤会让它进入墓碑流程）。
+        //
+        // 注意：这里用 [BuiltinPackages.ALL]（并集）而非某一类目，因为
+        // 「是否该被伪装」与「是否该被保活」无关，口径应最宽。
+        val builtinAll = BuiltinPackages.ALL.toHashSet()
+        val filteredCandidates = candidates.filter { it !in builtinAll }
+        val filteredInstalled = installedPackages.filter { it !in builtinAll }
+
         val conf = spec.conf
         val known = spec.known
         val removedFile = spec.removed
@@ -312,13 +333,16 @@ object IncrementalTargetList {
         val knownSet: MutableSet<String> = readPackages(known).toMutableSet() // line 171
         val whitelist: Set<String> = readWhitelist(spec)              // line 172
         val removedMap: MutableMap<String, Long> = readRemoved(removedFile)   // line 173
-        val installed: HashSet<String> = installedPackages.toHashSet() // line 174
+        val installed: HashSet<String> = filteredInstalled.toHashSet() // line 174（已剔内置）
 
         val existingSet: HashSet<String> = existing.toHashSet()        // line 177
         val tombstoned = ArrayList<String>()                          // line 178
 
         // line 179-185：known 里有、但已卸载且不在白名单/墓碑 → 补墓碑
         for (pkg in knownSet) {
+            // 内置包不写墓碑：它们是被规则主动移除的，不是「用户删除过」。
+            // 若写墓碑，将来内置名单再变化时会被墓碑永久压制。
+            if (BuiltinPackages.isBuiltin(pkg)) continue
             if (installed.contains(pkg)) continue
             if (whitelist.contains(pkg)) continue
             if (removedMap.containsKey(pkg)) continue
@@ -342,8 +366,15 @@ object IncrementalTargetList {
             removedFile?.let { atomicWrite(it, renderRemoved(removedMap)) }
         }
 
-        // line 197：白名单命中的现存条目
-        val toRemove = existing.filter { whitelist.contains(it) }
+        // line 197：白名单命中 + 内置包 的现存条目
+        //
+        // 内置包必须进 toRemove，而不是只靠 rebuild() 里静默丢弃：
+        // needWrite 依赖「toRemove/toAdd/deduped 全空则跳过写」。若内置包只被
+        // rebuild 丢掉而不计入 toRemove，那么「文件里只有内置包、无新增」时
+        // needWrite=false → 文件永不重写 → 内置包永远赖在列表里。
+        val toRemove = existing.filter {
+            whitelist.contains(it) || BuiltinPackages.isBuiltin(it)
+        }
 
         // line 198-201：从现有集合中去掉白名单项
         val base: Collection<String> =
@@ -352,7 +383,7 @@ object IncrementalTargetList {
         // line 201-210：候选增量
         val baseSet: HashSet<String> = base.toHashSet()
         val toAdd = ArrayList<String>()
-        for (pkg in candidates) {
+        for (pkg in filteredCandidates) {
             if (!OomProtectList.isValidPackage(pkg)) continue
             if (baseSet.contains(pkg)) continue
             if (whitelist.contains(pkg)) continue
@@ -548,8 +579,15 @@ object HmspushTargetList {
     fun clearRemoved(rootDir: File): List<String> =
         IncrementalTargetList.clearRemoved(specFor(rootDir))
 
-    /** smali line 449 */
-    fun isExcluded(pkg: String): Boolean = EXCLUDE_PATTERN.containsMatchIn(pkg)
+    /**
+     * 是否应从 hmspush 目标列表中排除。（smali line 449 附近）
+     *
+     * 两类排除：
+     *   1. 正则命中（微信 / ToDesk / 钱包 / OPPO 系 / 小米系 / HyperOS）；
+     *   2. **内置应用**（[BuiltinPackages]）——见 [IncrementalTargetList.sync] 的说明。
+     */
+    fun isExcluded(pkg: String): Boolean =
+        BuiltinPackages.isBuiltin(pkg) || EXCLUDE_PATTERN.containsMatchIn(pkg)
 }
 
 /**

@@ -39,16 +39,19 @@ object KeepAliveList {
         },
     )
 
-    /** 内置默认保活包名（用户指定：通知滤盒 + Operit AI）。 */
+    /**
+     * 内置默认保活包名。
+     *
+     * 单一真源：[BuiltinPackages]。本处只做「类目 → 保活类型」映射，
+     * 不再重复维护包名列表（历史上同一批包名被抄在 4 处，漏改即割裂）。
+     *
+     * 通知使用权与无障碍服务使用**同一份**内置名单：一个应用若声明了
+     * 通知监听器就纳入通知保活，若声明了无障碍服务就纳入无障碍保活，
+     * 具体哪个组件存在由守护模块现场探测，无需在此区分。
+     */
     val DEFAULT_PACKAGES: Map<KeepAliveKind, List<String>> = mapOf(
-        KeepAliveKind.NOTIFICATION to listOf(
-            "app.operit",
-            "app.operit.accessibility",
-            "com.ai.assistance.operit",
-            "com.ai.assistance.operit.accessibility",
-            "com.catchingnow.np",
-        ),
-        KeepAliveKind.ACCESSIBILITY to emptyList(),
+        KeepAliveKind.NOTIFICATION to BuiltinPackages.of("keepalive"),
+        KeepAliveKind.ACCESSIBILITY to BuiltinPackages.of("keepalive"),
     )
 
     fun file(rootDir: File, kind: KeepAliveKind): File = File(rootDir, kind.fileName)
@@ -73,7 +76,7 @@ object KeepAliveList {
     fun read(rootDir: File, kind: KeepAliveKind): List<String> {
         val f = file(rootDir, kind)
         val userList = if (!f.exists()) {
-            DEFAULT_PACKAGES[kind] ?: emptyList()
+            emptyList()
         } else {
             val text = try {
                 f.readText(Charsets.UTF_8)
@@ -83,13 +86,21 @@ object KeepAliveList {
             }
             normalize(text)
         }
+        // 内置项无条件生效：即使文件为空 / 用户删光 / 文件不存在，也会在这里补回。
         return mergeBuiltin(userList, rootDir)
     }
 
-    /** 用户名单 ∪ 内置应用（保持顺序：先用户名单，再内置应用）。 */
+    /**
+     * 用户名单 ∪ 通用内置名单 ∪ 模块内置应用。
+     *
+     * 顺序：先用户名单（保留其顺序），再补 [BuiltinPackages] 的通用内置项，
+     * 最后是 `system/app/` 里的模块内置应用。三者都是**无条件生效**。
+     */
     fun mergeBuiltin(list: List<String>, rootDir: File): List<String> {
         val out = LinkedHashSet<String>()
         out.addAll(list)
+        // 通用内置名单：无条件参与，外部配置无法剔除。
+        out.addAll(BuiltinPackages.of("keepalive"))
         try {
             out.addAll(builtinPackages(rootDir))
         } catch (t: Throwable) {

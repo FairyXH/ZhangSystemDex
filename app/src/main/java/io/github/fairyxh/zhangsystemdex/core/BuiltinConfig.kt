@@ -3,33 +3,33 @@ package io.github.fairyxh.zhangsystemdex.core
 import java.io.File
 
 /**
- * 内置应用「守护 / OOM」逐应用配置（`builtin_guard.conf`）。
+ * 内置应用的逐应用配置（`builtin_guard.conf`）。
  *
- * ## 背景（用户需求 2026-10-06）
+ * ## 语义（2026-11-30 重写）
  *
- * 历史上模块内置应用（`system/app/`）被**无条件强制**纳入 Doze 白名单、
- * 多任务 Lock、通知/无障碍保活与 OOM 保护，用户无法按应用关闭。
+ * **内置应用无条件参与执行**（Doze / 多任务 Lock / 通知与无障碍保活 / OOM 保护）。
+ * 这是本模块的核心价值：这批应用必须在。外部配置文件**不决定它们是否生效**。
  *
- * 现改为：
- *   - **内置守护**（Doze + 多任务 Lock + 通知/无障碍保活）可按应用独立开关（默认开）；
- *   - **OOM 保护**做成可选：
- *       * 若该内置应用**声明了无障碍服务**或**通知监听服务** → **强制** OOM 保护（不可关）；
- *       * 其余内置应用 → 可选（复选框，默认不勾）。
+ * 因此 `guard` 开关已**整体移除**：本文件不再记录、也不再读取「是否参与守护」。
+ * 历史文件里的 `guard` 列会被解析时忽略（保留容错，见 [parseEntry]），
+ * 但不会影响任何执行结果。
  *
- * ## 文件格式
+ * ## 文件格式（新）
  *
- * 一行一个内置应用：`<pkg>=<guard>,<oom>`
- *   - `guard`：1/0，是否参与内置守护（Doze/多任务Lock/保活）。默认 1。
- *   - `oom`：1/0，是否参与 OOM 保护。默认 0（仅强制集合默认 1）。
+ * 一行：`<pkg>=<oom>`
+ *   - `oom`：1/0，是否对该内置应用**额外**启用 OOM 保护（默认 0）。
+ *   - 注意：声明了通知监听 / 无障碍服务的应用仍**强制** OOM 保护（见 [isForcedOom]）。
  *
- * 未出现在文件中的应用视为 `guard=1, oom=0`。
- * 文件不存在时全部走默认值（保持与旧版一致的 guard 全开）。
+ * ## 兼容旧格式
+ *
+ * 旧格式 `<pkg>=<guard>,<oom>` 仍可被解析：取最后一列作为 `oom`，第二列（guard）丢弃。
+ * 这样升级不会因残留旧文件而误判。
  */
 object BuiltinConfig {
     const val FILE_NAME = "builtin_guard.conf"
     fun file(rootDir: File): File = File(rootDir, FILE_NAME)
 
-    private data class Entry(val guard: Boolean, val oom: Boolean)
+    private data class Entry(val oom: Boolean)
 
     @Volatile private var cachedEntries: Map<String, Entry> = emptyMap()
     @Volatile private var cachedMtime: Long = -1L
@@ -50,10 +50,8 @@ object BuiltinConfig {
                     val pkg = body.substringBefore('=').trim()
                     if (!OomProtectList.isValidPackage(pkg)) continue
                     val rhs = body.substringAfter('=').trim()
-                    val parts = rhs.split(',')
-                    val g = parts.getOrNull(0)?.trim()?.let { it == "1" || it.equals("true", true) } ?: true
-                    val o = parts.getOrNull(1)?.trim()?.let { it == "1" || it.equals("true", true) } ?: false
-                    out[pkg] = Entry(g, o)
+                    val oom = parseOom(rhs)
+                    out[pkg] = Entry(oom)
                 }
             }
         } catch (t: Throwable) {
@@ -66,20 +64,28 @@ object BuiltinConfig {
     }
 
     /**
-     * 某内置应用的守护开关。
+     * 解析 `oom` 标志。
      *
-     * ## 语义变更（2026-11-30，用户明确要求）
+     * 兼容两种格式：
+     *   - 新格式 `<pkg>=<oom>`：整个值就是 oom；
+     *   - 旧格式 `<pkg>=<guard>,<oom>`：取**最后**一列作为 oom，guard 列丢弃。
      *
-     * **内置无论如何都参与执行，外部用户配置不决定内置行为。**
+     * 旧文件里若只写了 `pkg=0`（旧格式的 guard=0），按新格式会解析成 oom=0，
+     * 这正是期望值——旧 guard 不再有任何意义。
+     */
+    private fun parseOom(rhs: String): Boolean {
+        val last = rhs.substringAfterLast(',').trim()
+        return last == "1" || last.equals("true", true)
+    }
+
+    /**
+     * 内置应用是否参与守护。
      *
-     * 旧实现读 `builtin_guard.conf` 的 `guard=0` 允许把某个内置应用从
-     * Doze / 多任务 Lock / 通知与无障碍保活中整体摘除。这带来两个问题：
-     *   1. 一个被误编辑的文件就能让 Operit 自身失去保活（而保活正是本模块的核心）；
-     *   2. `guard` 与 `OOM` 两套开关语义交叉，`OomProtectList` 还得反向剔除
-     *      内置应用才能避免「守护开关误拖入 OOM」，逻辑越绕越易错。
+     * **恒为 true**：内置无条件参与（2026-11-30 语义）。
      *
-     * 现在：**恒为 true**。`builtin_guard.conf` 的 `guard` 列仍会被解析并回显
-     * （WebUI 兼容），但不再影响实际执行结果。
+     * 保留此函数而非直接删掉，是为了让 WebUI / SelfTest 等调用方无需同步改造；
+     * 它们拿到的永远是 true，从而与真实执行保持一致。
+     * `builtin_guard.conf` 的 guard 列已不再被读取（解析时就丢弃）。
      */
     fun isGuardEnabled(rootDir: File, pkg: String): Boolean = true
 
@@ -256,9 +262,12 @@ object BuiltinConfig {
     fun isOomEnabled(rootDir: File, pkg: String): Boolean =
         isForcedOom(pkg) || isOomChecked(rootDir, pkg)
 
-    /** 参与「内置守护」的内置应用集合。 */
-    fun guardPackages(rootDir: File): List<String> =
-        BuiltinApps.packagesFromRoot(rootDir).filter { isGuardEnabled(rootDir, it) }
+    /**
+     * 参与「内置守护」的内置应用集合。
+     *
+     * 内置无条件参与，故直接返回全部内置应用；不再按开关过滤。
+     */
+    fun guardPackages(rootDir: File): List<String> = BuiltinApps.packagesFromRoot(rootDir)
 
     /** 全部模块内置应用（不看任何开关），用于集合排除。 */
     fun allPackages(rootDir: File): List<String> = BuiltinApps.packagesFromRoot(rootDir)
@@ -267,16 +276,22 @@ object BuiltinConfig {
     fun oomPackages(rootDir: File): List<String> =
         BuiltinApps.packagesFromRoot(rootDir).filter { isOomEnabled(rootDir, it) }
 
-    /** 写入某内置应用的配置（保留其它条目）。 */
+    /**
+     * 写入某内置应用的 OOM 勾选（保留其它条目）。
+     *
+     * `guard` 参数已废弃：内置守护恒开，无法通过配置关闭。
+     * 保留参数是为了兼容既有调用方（HTTP API 仍可能传 guard），
+     * 但传什么都**不产生效果**。
+     */
     fun set(rootDir: File, pkg: String, guard: Boolean?, oom: Boolean?): Boolean {
         if (!OomProtectList.isValidPackage(pkg)) return false
+        // guard 不再参与：仅当调用方明确给了 oom 时才写。
+        if (oom == null) return true
         val current = LinkedHashMap<String, Entry>()
         BuiltinApps.packagesFromRoot(rootDir).forEach { p ->
-            current[p] = entries(rootDir)[p]
-                ?: Entry(isGuardEnabled(rootDir, p), isOomChecked(rootDir, p))
+            current[p] = entries(rootDir)[p] ?: Entry(isOomChecked(rootDir, p))
         }
-        val old = current[pkg] ?: Entry(true, false)
-        current[pkg] = Entry(guard ?: old.guard, oom ?: old.oom)
+        current[pkg] = Entry(oom)
         return writeAll(rootDir, current)
     }
 
@@ -285,12 +300,11 @@ object BuiltinConfig {
         return try {
             f.parentFile?.mkdirs()
             val text = buildString {
-                append("# 内置应用守护 / OOM 逐应用开关（一行：pkg=guard,oom）\n")
-                append("# guard=1/0 是否参与内置守护（Doze+多任务Lock+通知/无障碍保活），默认 1\n")
-                append("# oom=1/0   是否参与 OOM 保护（用户勾选），默认 0\n")
+                append("# 内置应用 OOM 逐应用开关（一行：pkg=oom）\n")
+                append("# oom=1/0 是否额外启用 OOM 保护，默认 0\n")
+                append("# 内置应用的守护（Doze/多任务Lock/通知+无障碍保活）无条件开启，不可配置。\n")
                 append("# 注意：声明了无障碍服务或通知监听服务的应用，OOM 保护强制生效（忽略此处的 oom=0）。\n")
-                for ((p, e) in map) append(p).append('=').append(if (e.guard) "1" else "0")
-                    .append(',').append(if (e.oom) "1" else "0").append('\n')
+                for ((p, e) in map) append(p).append('=').append(if (e.oom) "1" else "0").append('\n')
             }
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeText(text, Charsets.UTF_8)

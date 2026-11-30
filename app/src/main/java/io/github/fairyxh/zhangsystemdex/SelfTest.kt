@@ -524,16 +524,16 @@ object SelfTest {
             return
         }
 
-        // 守护集合 = guard 开关为开的内置应用（默认全开）。
+        // 内置无条件参与：guardSet 必然等于全部内置应用（2026-11-30 语义）。
         val guardSet = BuiltinConfig.guardPackages(rootDir)
         val guardOff = pkgs.filter { it !in guardSet }
         s.add(
             "内置应用.守护开关",
-            Status.PASS,
-            "内置=${pkgs.size} 启用守护=${guardSet.size} 已关闭=${guardOff.size}",
+            if (guardOff.isEmpty()) Status.PASS else Status.FAIL,
+            "内置=${pkgs.size} 参与守护=${guardSet.size} 被排除=${guardOff.size}（应恒为 0）",
         )
 
-        // Doze / 保活名单只能包含「启用守护」的内置应用（guard=0 的必须缺席）。
+        // Doze / 保活名单必须**包含**全部内置应用（无例外）。
         try {
             val notif = KeepAliveList.read(rootDir, KeepAliveKind.NOTIFICATION)
             val a11y = KeepAliveList.read(rootDir, KeepAliveKind.ACCESSIBILITY)
@@ -556,24 +556,16 @@ object SelfTest {
             s.add("内置应用.无障碍保活", Status.FAIL, t.message ?: "")
         }
 
-        // OOM 生效集合：必须包含「强制集合」（含通知/无障碍组件者），
-        // 不含未勾选且非强制的内置应用。
+        // OOM 生效集合：必须包含**全部**内置应用（2026-11-30 语义：内置无条件参与）。
         try {
-            // 载入持久化探测缓存，使「强制」判定与运行时一致（探测为后台异步）。
             BuiltinConfig.loadForcedCache(rootDir)
             val eff = OomProtectList.effectivePackages(rootDir).toHashSet()
-            val forced = pkgs.filter { BuiltinConfig.isForcedOom(it) }
-            val forcedMissing = forced.filter { it !in eff }
-            // 非强制且未勾选者不应在名单中——但**用户显式写入 oom_protect.conf 的**除外。
-            val userOom = OomProtectList.read(rootDir).toHashSet()
-            val oomChecked = pkgs.filter { BuiltinConfig.isOomChecked(rootDir, it) }.toHashSet()
-            val shouldNot = pkgs.filter { it !in forced && it !in oomChecked && it !in userOom }
-            val leaked = shouldNot.filter { it in eff }
+            val missing = pkgs.filter { it !in eff }
             s.add(
                 "内置应用.OOM保护",
-                if (forcedMissing.isEmpty() && leaked.isEmpty()) Status.PASS else Status.FAIL,
-                "强制=${forced.size} 勾选=${oomChecked.size} 生效=${pkgs.count { it in eff }} " +
-                    "强制缺失=${forcedMissing.size} 未勾选却泄漏=${leaked.size}",
+                if (missing.isEmpty()) Status.PASS else Status.FAIL,
+                "内置=${pkgs.size} 生效=${pkgs.count { it in eff }} 缺失=${missing.size}" +
+                    (if (missing.isEmpty()) "" else " -> ${missing.take(5)}"),
             )
         } catch (t: Throwable) {
             s.add("内置应用.OOM保护", Status.FAIL, t.message ?: "")

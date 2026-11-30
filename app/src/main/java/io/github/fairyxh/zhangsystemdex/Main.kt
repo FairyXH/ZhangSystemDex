@@ -326,12 +326,11 @@ object Main {
             ) {
                 GameOomProtectModule(ctx)
             },
-            // OOM 保护：常驻线程；用户名单受总开关控制，内置应用按
-            // `builtin_guard.conf`（强制：含通知/无障碍组件者；其余勾选）。
+            // OOM 保护：常驻线程；内置应用无条件保护，用户名单受总开关控制。
             ModuleEntry(
                 "oom_protect", { true },
                 label = "OOM 保护名单",
-                desc = "含通知/无障碍组件的内置应用强制保护；其余可选（WebUI 勾选）。用户名单受总开关控制",
+                desc = "内置应用无条件保护（不可关闭）；用户名单受总开关控制",
             ) {
                 OomProtectModule(ctx)
             },
@@ -339,11 +338,11 @@ object Main {
                 AccessibilityGuardModule(ctx)
             },
             // 通知使用权 / 无障碍服务保活：常驻线程；总开关控制「用户名单」，
-            // 内置应用按 `builtin_guard.conf` 的 guard 开关（默认开，可独立关闭）。
+            // 内置应用无条件保活（不可关闭）。
             ModuleEntry(
                 "notif_keepalive", { true },
                 label = "通知使用权保活",
-                desc = "内置应用默认保活（可在 WebUI「内置应用」逐项关闭）；用户名单见 WebUI「保活」页",
+                desc = "内置应用无条件保活（不可关闭）；用户名单见 WebUI「保活」页",
             ) {
                 NotificationKeepAliveModule(ctx)
             },

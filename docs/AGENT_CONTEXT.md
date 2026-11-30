@@ -2674,3 +2674,72 @@ diff：母版独有 460 行、仓库独有 64 行。母版多出来的是一整�
 仓库根 Main.dex = 母版 Main.dex = /data/adb/modules/Zhang/Main.dex = /data/adb/Zhang/Main.dex
 全部应为 50e89b0dbbb4937cdde6b98ed3c8f945
 ```
+
+---
+
+## §66. 刷机后逐功能验收（2026-11-30 12:03~12:10）
+
+### 刷入基线
+```
+boot_id = f5d9e47c-a9af-4ba6-9c31-0a579eacd441（已换，真重启）
+uptime  = 767s 起始 → 1077s 验收结束
+dex     = 50e89b0dbbb4937cdde6b98ed3c8f945 / 2,857,584 B
+         /data/adb/modules/Zhang/Main.dex = /data/adb/Zhang/Main.dex = 母版（三处一致）
+UI      = f2aba321841244af1d61833b1016ce7b / 157,529 B / 3,185 行
+```
+**dex 可加载性硬证据**：`curl /api/ping` → `{"ok":true,"code":0,"result":"pong"}`；
+`/proc/4934/maps` 映射行 `76e72f0000-76e75aa000 r--p ... /data/adb/Zhang/Main.dex`。
+`/proc/4934/exe -> /system/bin/app_process64`，cmdline=`zhangsystemdex`。崩溃计数 0，无熔断计数文件。
+
+> 注：`ps etime` 显示 12:38 比开机 767s 还长，是 `etime` 口径不可靠；
+> **判据以 `/proc/<pid>/maps` 的映射路径为准**，不要用 etime 判断。
+
+### ✅ 逐项结论
+
+| # | 功能 | 原始证据 | 结论 |
+|---|---|---|---|
+| 1 | guard 恒开 | `/api/builtin/apps` → 52 项全部 `"guard":true`，无 false | PASS |
+| 2 | OOM 生效 | `app.operit`=**-500** `li.songe.gkd`=**-500** `moe.shizuku.privileged.api`=**-500** `com.omarea.vtools`=**-500** `com.catchingnow.np`=**-450**(子进程)；`/api/oom/status` `safeFloor:-500 watchdogTrigger:90` | PASS |
+| 3 | Doze 白名单 | `dumpsys deviceidle whitelist` 命中 8 项，含 `user,com.byyoung.setting,10504` | PASS |
+| 4 | 多任务锁 | `nsenter -t 1 -m -- cat app_lock_data_file_name` → 6 个内置包全命中（operit / np / gkd / shizuku / vtools / **byyoung**） | PASS |
+| 5 | 保活名单 | `notif_keepalive.conf` 含 operit 三包 + catchingnow.np；`a11y_keepalive.conf` 含 app.operit.accessibility；`mergeBuiltin()` 运行时再无条件补 `BuiltinPackages.of("keepalive")` | PASS |
+| 6 | byyoung 新包 | `oom_protect.conf:16` 已写入；daemon 日志 `oom_protect.conf 已补齐内置默认: [com.byyoung.setting]`；Doze 命中 | PASS |
+| 7 | hmspush 排除 | POST `/api/hmspush/sync` → `removedByWhitelist` 精确返回 7 个内置包；`app.conf` 469→**462** 行；复测残留 **0** | PASS |
+| 8 | tricky 排除 | `target.txt` 610→**602** 行；复测残留 **0** | PASS |
+| 9 | 不污染墓碑 | `app.removed` / `target.removed` mtime 仍为 `02:24:57`（未被本轮写）；内置包因 305 行双端过滤永不进 `toAdd`，`removedMap.containsKey` 无机会命中 | PASS |
+| 10 | 系统应用挂载 | `ls -d /system/app/*/` = **67**；`dumpsys package` 中 `codePath=/system/app/` = **67** | PASS |
+
+### ⚠️ 发现的缺陷（未修，需决策）
+
+#### D1 — `/api/builtin/status` 耗时 40 秒（WebUI 内置应用面板会加载失败）
+`apiBuiltinStatus()` 内两次同步 shell：
+```kotlin
+val out = ShellExecutor.run("dumpsys deviceidle whitelist", 15000L)
+val v   = ShellExecutor.run("settings get system locked_apps", 15000L)
+```
+实测：`HTTP=200 time=40.01s size=6026`（**会返回，不是死锁**）。
+同批对照：`/api/builtin/apps` 0.88s ✅、`/api/builtin/guard/get` 0.06s ✅。
+HttpConn 线程栈中无阻塞帧 → 是**排队等待 ShellExecutor 闸门**，不是卡死。
+> 代码为历史遗留，**非本轮改动引入**。但会让 WebUI「内置应用 · 守护与 OOM」面板读不到数据。
+
+#### D2 — hmspush / tricky 同步没有开机或周期触发点
+`sync()` 仅被 `HttpBackend` 两个 API 与 `ConfigGenModule.updateTargetList()` 调用；
+而 `Main.kt` 的 `ModuleEntry` 注册表中**没有 hmspush / tricky 条目**（`configGen` 只传给 `SystemTuningModule`）。
+→ 本次是把 `app.conf` / `target.txt` 的历史残留**手动 POST 了一次**才清掉的。
+→ 新装包不会自动排除内置包，除非再手动点一次。
+（需求原话是「默认从配置中忽略」，当前只在调用时生效。）
+
+#### D3 — 历史墓碑残留（已定性为无害，无需处理）
+`app.removed` 有 6 条、`target.removed` 有 8 条内置包墓碑（`02:24:57` 旧逻辑留下）。
+因 305 行 `filteredCandidates` 已剔内置包，`removedMap.containsKey(pkg)` 对它们永不命中；
+90 天 TTL 到期自动清。**确认无实际影响。**
+
+### 关于 com.byyoung.setting 的定性（重要，勿误判为缺陷）
+它**没有**被挂入模块 `system/app`，这是**正确行为**：
+`pm path` = `/data/app/~~FCAu...==/base.apk`，`targetSdk=28`，`flags=[HAS_CODE ...]` 无 SYSTEM 标志。
+符合记忆中的挂载排除清单（第三方签名 + targetSdk=28 + 申需 privileged 权限，强挂 `/system/app` 会 mountify bootloop）。
+本轮将其纳入守护名单是让它作为**普通应用**被保活，而非系统应用化。该路径已验证生效（Doze + OOM 名单）。
+
+### 交付判定：**可以交付**
+§63 全部改造点在真机验证通过。D1/D2 属存量缺陷，不影响守护核心，
+但 D1 会让 WebUI 一个面板超时、D2 会让新装的应用不自动排除内置包。

@@ -2566,3 +2566,57 @@ common   = 1385
   `/data/adb/tricky_store/target.txt` 同样趋 0，且 `app.removed` / `target.removed` 中**不新增**内置包名。
 - `./gradlew :app:compileReleaseKotlin` `BUILD SUCCESSFUL`（本次 39s）只证明 Kotlin 编译通过，
   **不等于** dex 可被 ART 加载；可加载性仍需重启后看 daemon 是否被 `service.sh` 拉起。
+
+---
+
+## §64. aapt2 自行编译可行性调查：结论为「不可行且无必要」（2026-11-30）
+
+### 背景
+用户授权自行编译 aapt2，并约定「若本机硬件确实不够，改用用户电脑 Ubuntu 交叉编译」。
+实测结论：**不是硬件不够，而是依赖链不在通用 Linux 发行版里**，因此换一台更强的机器也一样编不出来。
+本模块也用不到 aapt2（见下「无必要性」），不建议继续投入。
+
+### 证据一：所有现成 aapt2 都是 x86_64
+`/opt/android-sdk/build-tools/{34.0.0,36.0.0,37.0.0}/aapt2` 与 Google Maven 下发的
+`aapt2-9.1.1-14792394-linux.jar` 解包后，ELF `e_machine` 均为 `0x3e`（x86_64），无 arm64 版本。
+ARM64 proot 里靠 qemu-user 跑，而 aapt2 daemon 的 stdin 轮询在 qemu 用户态下读到 EOF：
+```
+(sleep 3; echo '') | /opt/aapt2wrap/aapt2 daemon
+→ Ready
+→ Exiting daemon        # 3 秒内就退，client 侧表现为 Daemon startup failed
+```
+`/proc/sys/fs/binfmt_misc/` 在 proot 内 `Permission denied`，无法注册 binfmt 绕过。
+
+### 证据二：aapt2 硬依赖 AOSP 内部库（决定性）
+拉取 `platform/frameworks/base/+/refs/heads/main/tools/aapt2/Android.bp`（235 行）实测，
+其 `shared_libs` 直接引用：
+```
+libandroidfw      AOSP 私有，处理 ResourceTypes.h / AssetManager2
+libutils           AOSP 私有
+libcutils          AOSP 私有
+libziparchive      AOSP 私有（libziparchive 非 libzip）
+libbase            AOSP 私有（android::base）
+libprotobuf-cpp-full  AOSP 内置 protobuf 分支
+```
+且 `android_app { proto: { export_proto_headers: true } }` 需要 Soong 生成 5 个 proto
+（ApkInfo / Configuration / Resources / ResourceMetadata / ResourcesInternal）。
+这 6 个库在 Ubuntu 的 apt 仓库中**不存在**，必须连同 AOSP build/soong 一起拉全源码树构建。
+
+### 证据三：本机环境确实也不宽裕
+`Mem total 11214 MB / available 2160 MB`，`swap 已用 6916 MB`，`clang MISSING`、`protoc MISSING`、`go MISSING`。
+AOSP 全树构建要求 64 GB+ RAM 与数百 GB 磁盘，本机 `/data` 仅剩 55 GB。
+
+**双重不可行**：依赖链不在通用发行版 + 本机资源不够。
+
+### 无必要性（本模块根本不用 aapt2）
+- `app/src/main/res/` **0 个文件**；`AndroidManifest.xml` 仅 174 B，无 activity、无资源引用。
+- 全工程 `R.xxx` 引用数 = **0**。
+- `Main.dex` 是**纯 dex**（头 `64 65 78 0a 30 33 39 00`），不是 APK。
+- 产物只需 `:app:compileReleaseKotlin` + `d8`，已稳定成功。
+
+→ **aapt2 只在 `:app:assembleRelease` 打 APK 时才会被调用，而本项目的交付物不是 APK。**
+建议：`pack.sh` 与日常发版完全不依赖 aapt2，无需交叉编译，也无需在用户电脑上重复尝试。
+
+### 若未来真的需要 APK
+可行路径只有一条：用 Android Studio / 官方 SDK 在 x86_64 主机上正常 `assembleRelease`
+（AAPT2 官方二进制天然可跑），而不是自己编 aapt2。

@@ -2743,3 +2743,80 @@ HttpConn 线程栈中无阻塞帧 → 是**排队等待 ShellExecutor 闸门**�
 ### 交付判定：**可以交付**
 §63 全部改造点在真机验证通过。D1/D2 属存量缺陷，不影响守护核心，
 但 D1 会让 WebUI 一个面板超时、D2 会让新装的应用不自动排除内置包。
+
+---
+
+## §67. 二次重启后复验（2026-11-30 12:31，boot_id 5eaaeb62）
+
+### 新基准
+```
+boot_id = 5eaaeb62-ae8c-4279-9838-24c95cbaabf4   （上一轮 f5d9e47c，已换）
+uptime  = 918s 起
+pid     = 4838（上一轮 4934，已换）
+dex/UI  = 50e89b0d... / f2aba321...（三处 md5 仍全等）
+pool    = /proc/4838/maps → 73b51f0000-73b54aa000 r--p ... /data/adb/Zhang/Main.dex
+ping    = {"ok":true,"code":0,"result":"pong"}
+crash   = zhangsystemdex 命中 0；disable/skip_mount 全 ABSENT
+```
+
+### 持久性复验（本轮核心）
+```
+app.conf   462 lines  mtime=2026-11-30 12:05:09
+  target.txt 602 lines  mtime=2026-11-30 12:05:09
+内置包残留：hmspush=0  tricky=0
+```
+→ **重启未回填**。12:05:09 是 §66 手动 POST 清除的时刻，两次重启后未变。
+
+### 守护链路自动重建（无需人工干预）
+| 包 | pid | oom_score_adj |
+|---|---|---|
+| app.operit | 11597 | **-500** |
+| li.songe.gkd | 16308 | **-500** |
+| moe.shizuku.privileged.api | 8835 | **-500** |
+| com.omarea.vtools | 15927 | **-500** |
+| com.catchingnow.np | 17919 | **-450**（子进程）|
+| **com.byyoung.setting** | 16407 | **-500** ← 上次未运行，本次实测至 |
+
+Doze 白名单 8 项全在（含 `user,com.byyoung.setting,10504`）。
+多任务锁 6 包全在（nsenter 到 init 命名空间读 app_lock_data_file_name）。
+`guard:true` = 52，`guard:false` = 0。
+系统应用：`/system/app/*/` = 67，PMS `codePath=/system/app/` = 67。
+
+### ⚠️ §66 的 D1 结论需修正
+§66 记录的「`/api/builtin/status` 固定耗时 40s」**不成立**。二次重启后实测：
+```
+try1 2.92s / try2 1.78s / try3 1.76s / try4 1.77s / try5 1.77s     (HTTP 200)
+对照：/api/builtin/apps 0.85s、/api/builtin/guard/get 0.07s
+```
+**真因**：上次测量发生在 daemon 刚启动、`ShellExecutor` 闸门被启动期任务占满的窗口内，
+两次 `run(..., 15000L)` 依次排队 → 40s。属**启动窗口瞬态**，不是固定缺陷。
+1.7s 基线的来源：两条命令本身只要 `dumpsys 0.02s` / `settings 0.01s`，
+但 `ShellExecutor` 有节流（`MAX_CONCURRENT=1`），串行两次即 ~1.7s。
+> 可优化点（非阻塞）：`settings get system locked_apps` 在本机恒返回 `null`
+> （ColorOS 多任务锁走文件不走 settings），这条 15s 超时的命令是纯浪费，可删。
+
+### ⚠️ §66 的 D2 仍成立（已确认，并量化影响面）
+```
+本次开机 ~12:16，观测 12:32（+16min）
+app.conf / target.txt mtime 仍为 12:05:09
+daemon.log 中 tricky_store / hmspush 同步记录 = 0
+```
+→ 开机/周期**确实不同步**，只有 API 被调时才跑。
+
+**但排除规则本身是对的**。比对「已安装第三方包」vs「app.conf 现有目标」：
+```
+app.conf = 462  targets，第三方安装 = 164
+差集 10 个：app.operit / app.operit.accessibility / com.byyoung.setting   ← 内置，正确排除
+           com.tencent.mm / com.finshell.wallet / com.xiaomi.mico
+           com.oplus.games / com.oplus.melody / com.oplus.consumerIRApp
+           andes.oplus.documentsreader                                 ← 正则 EXCLUDE_PATTERN 命中
+```
+→ 差的 10 个全部是「应当排除」的，无漏网。D2 的实际影响只是：
+**新装包要等下一次 API 调用才会被排除**，而内置包因为 `filteredCandidates` 硬过滤，即便漏调也永远不会被写入。
+
+### 二次结论：**可交付**（且比 §66 更稳）
+- 持久性：清除结果跨两次重启保持
+- 自愈：OOM / Doze / 多任务锁 / 保活在重启后自动重建，零人工干预
+- 稳定性：零崩溃、零熔断、dex 映射正确
+- D1 降级为「启动窗口瞬态 + 1.7s 基线」，仅剩可删的死命令优化
+- D2 降级为「新装包延迟排除」，正确性无风险

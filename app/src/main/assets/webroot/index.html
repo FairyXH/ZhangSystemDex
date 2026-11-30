@@ -398,9 +398,9 @@
     <div class="section"><div class="stitle">模块内置应用 · 守护与 OOM</div>
       <div class="list">
         <div class="cell"><div class="ic" style="background:#ff3b30">📦</div>
-          <div class="body"><div class="k">内置应用（<span class="mono">system/app/</span>）逐项开关</div>
-            <div class="d">「守护」启用后，该内置应用获得 Doze 白名单、多任务 Lock、
-              通知使用权保活、无障碍服务保活（默认为开，可逐项关闭）。<br>
+          <div class="body"><div class="k">内置应用（<span class="mono">system/app/</span>）</div>
+            <div class="d">内置应用<b>无条件参与</b> Doze 白名单、多任务 Lock、
+              通知使用权保活与无障碍服务保活，<b>不受用户配置影响，也无关闭入口</b>。<br>
               「OOM」为<b>可选</b>：勾选后提升 oom_score_adj 保活；
               <b>含无障碍服务或通知监听组件的应用强制 OOM 保护（不可关）</b>。</div></div>
           <div class="val"><button class="btn sm ghost" id="btnBuiltinRefresh">刷新</button></div></div>
@@ -472,8 +472,8 @@
       <textarea id="notifKaText" class="oomedit" spellcheck="false" placeholder="com.catchingnow.np"></textarea>
       <div class="sfoot">仅列出<b>已声明通知使用权</b>的应用。勾选即写入名单，保存后立即生效；非法行会被自动过滤。系统应用默认隐藏，搜索 <code>@sys</code> 显示。</div>
       <div class="builtin-note">
-        <div class="bn-title">内置应用默认保活（可在「设置」逐项关闭）</div>
-        <div class="bn-desc">模块自身携带（<span class="mono">system/app/</span>）的应用默认保活其通知使用权；可在下方「模块内置应用 · 守护与 OOM」按应用独立关闭。绿点=当前生效。</div>
+        <div class="bn-title">内置应用恒参与保活（不受用户配置影响）</div>
+        <div class="bn-desc">模块自身携带（<span class="mono">system/app/</span>）的应用<b>无条件</b>保活其通知使用权，不受用户配置影响。绿点=当前生效。</div>
         <div class="bn-list" id="notifKaBuiltin">读取中…</div>
       </div>
     </div>
@@ -502,8 +502,8 @@
       <textarea id="a11yKaText" class="oomedit" spellcheck="false" placeholder="com.example.app"></textarea>
       <div class="sfoot">仅列出<b>已声明无障碍服务</b>的应用。勾选即写入名单，保存后立即生效；非法行会被自动过滤。</div>
       <div class="builtin-note">
-        <div class="bn-title">内置应用默认保活（可在「设置」逐项关闭）</div>
-        <div class="bn-desc">模块自身携带（<span class="mono">system/app/</span>）的应用默认保活其无障碍服务；可在「模块内置应用 · 守护与 OOM」按应用独立关闭。绿点=当前生效。</div>
+        <div class="bn-title">内置应用恒参与保活（不受用户配置影响）</div>
+        <div class="bn-desc">模块自身携带（<span class="mono">system/app/</span>）的应用<b>无条件</b>保活其无障碍服务，不受用户配置影响。绿点=当前生效。</div>
         <div class="bn-list" id="a11yKaBuiltin">读取中…</div>
       </div>
     </div>
@@ -1909,17 +1909,14 @@ function renderBuiltinRows(host, apps){
     name.innerHTML = '<div style="font-size:13px">' + (a.label||a.pkg) + '</div>' +
       '<div class="mono" style="font-size:11px;color:var(--dim);word-break:break-all">' + a.pkg + '</div>';
     row.appendChild(name);
-    // 守护开关
-    const gWrap = document.createElement("label");
-    gWrap.className = "sw";
-    gWrap.title = "内置守护：Doze 白名单 + 多任务 Lock + 通知/无障碍保活";
-    const gIn = document.createElement("input");
-    gIn.type = "checkbox"; gIn.checked = !!a.guard;
-    const gI = document.createElement("i");
-    gWrap.appendChild(gIn); gWrap.appendChild(gI);
-    gIn.addEventListener("change", function(){ setBuiltinGuard(a.pkg, {guard: gIn.checked}, gIn); });
-    const gLbl = document.createElement("span");
-    gLbl.textContent = "守护"; gLbl.style.cssText = "font-size:11px;color:var(--dim)";
+    // 守护状态（只读：内置恒参与，无可关闭入口）
+    const gWrap = document.createElement("span");
+    gWrap.title = "内置守护恒开：Doze 白名单 + 多任务 Lock + 通知/无障碍保活（不可关闭）";
+    gWrap.textContent = "守护·恒开";
+    gWrap.style.cssText = "font-size:11px;color:var(--ok,#34c759);white-space:nowrap";
+    const gBox = document.createElement("div");
+    gBox.style.cssText = "display:flex;align-items:center;gap:4px";
+    gBox.appendChild(gWrap);
     // OOM 复选框（强制则禁用并勾选）
     const oWrap = document.createElement("label");
     oWrap.style.cssText = "display:flex;align-items:center;gap:4px";
@@ -1933,9 +1930,6 @@ function renderBuiltinRows(host, apps){
     oWrap.appendChild(oIn); oWrap.appendChild(oLbl);
     const right = document.createElement("div");
     right.style.cssText = "display:flex;align-items:center;gap:12px";
-    const gBox = document.createElement("div");
-    gBox.style.cssText = "display:flex;align-items:center;gap:4px";
-    gBox.appendChild(gLbl); gBox.appendChild(gWrap);
     right.appendChild(gBox); right.appendChild(oWrap);
     row.appendChild(right);
     frag.appendChild(row);

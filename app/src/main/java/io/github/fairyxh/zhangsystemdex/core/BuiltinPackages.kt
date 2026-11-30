@@ -19,8 +19,9 @@ package io.github.fairyxh.zhangsystemdex.core
  * **内置名单无条件参与执行**：外部用户配置（`*.conf`）只能决定「额外增加什么」，
  * **不能决定内置项是否生效**。即：
  *   - 用户把某个内置包从 `notif_keepalive.conf` 里删掉 → 它**依然**被保活；
- *   - 用户把某个内置包写进 `builtin_guard.conf` 的 `guard=0` → **不再生效**（该开关已废弃）；
- *   - 用户清空 `oom_protect.conf` → 内置项**依然**受 OOM 保护。
+ *   - 用户清空 `oom_protect.conf` → 内置项**依然**受 OOM 保护；
+ *   - `builtin_guard.conf` 的 `guard` 列已在 2026-11-30 整体移除，
+ *     内置守护恒为开，不存在任何关闭入口。
  *
  * 这一语义变更的直接动因：`builtin_guard.conf` 的 `guard=0` 曾让内置应用
  * （含 Operit 自身）从 Doze/多任务锁/保活中整体脱落，而这套模块的核心价值

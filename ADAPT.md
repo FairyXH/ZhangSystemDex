@@ -158,7 +158,10 @@ docs/                                     # Agent 文档（AGENT_CONTEXT / BUILD
   - `BuiltinApps.effectiveModuleDir(rootDir, modDir)` → **模块根**（`packages()` 期望的层级）
   > 踩坑：`packages(modDir)` 内部会拼 `system/app`，所以必须传**模块根**；传错会变成
   > `<模块>/system/system/app`，枚举结果变 0。
-- `BuiltinConfig`：`builtin_guard.conf`（逐应用 `guard,oom`）；`isForcedOom` 为**只读缓存 +
+- `BuiltinPackages`：内置包名的**唯一真源**（`keepalive`/`doze`/`hma` 三类目，`ALL` 为并集），
+  内置项**无条件生效**、不可被用户配置移除；静态初始化，无 shell、无 IO。
+- `BuiltinConfig`：`builtin_guard.conf`（逐应用 `pkg=oom`）。`guard` 列已移除，
+  `isGuardEnabled()` 恒 `true`，`guardPackages()` 返回全部内置应用；`isForcedOom` 为**只读缓存 +
   后台异步探测**（`builtin_forced.conf` 落盘），**绝不在主路径同步跑 `cmd package dump`**（见 §8 事故）。
 
 ### 5.5 OOM 保护（`OomProtectModule`）——**易踩坑**

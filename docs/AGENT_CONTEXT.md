@@ -1914,6 +1914,10 @@ APK 内 so 是 `Defl:N` 完全正常。
 
 ## §51 软重启根因定位与修复：内置守护开关 + OOM 可选/强制 + 内存看门狗（2026-10-06 16:xx）
 
+> ⚠️ **部分已失效（2026-11-30）**：本节描述的「内置守护可按应用独立开关」已在 2026-11-30 **整体移除**，
+> 内置应用现为**无条件参与**，`builtin_guard.conf` 的 `guard` 列不再被读写（见 §63）。
+> OOM 可选/强制、看门狗、`SAFE_FLOOR` 等其他结论**仍然有效**。
+
 ### 用户本轮需求（合并主线）
 1. 模块内置守护改为**可按应用独立开关**（默认开）。
 2. OOM 保护改为**可选（复选框）**；含**无障碍/通知监听组件**的内置应用**强制** OOM，其余可选。
@@ -1953,6 +1957,9 @@ APK 内 so 是 `Defl:N` 完全正常。
 「启用内置守护」的全部 45 个内置应用并入，导致 **45 个内置应用实际上全被 OOM 保护**，
 违背「OOM 可选」。**修复**：`effectivePackages` 合并保活名单时**剔除内置应用**；
 内置 OOM 只由 `BuiltinConfig.oomPackages`（强制∪勾选）决定。新增 `BuiltinConfig.allPackages()`。
+
+> ⚠️ **该反向剔除逻辑已在 2026-11-30 撤除**：打包名收敛到 `BuiltinPackages` 后，
+> `effectivePackages` 末尾改为**强制并入内置项**，不再剔除。内置应用无条件参与。
 
 ### 验证（设备实测，全部 PASS）
 - `bash /opt/build.sh` **BUILD SUCCESSFUL**；Main.dex md5=**`bd254a9a4dc71862b04084a23075864e`**（2,760,452B）。
@@ -2428,3 +2435,134 @@ aarch64 宿主 + x86_64 proot 环境存在；Windows / macOS 上 AGP 会去打�
   - `link -> ..` + `link/pwned.txt` 符号链接穿透被拒（`resolve()` 后已越界）。
 - 集成：`zippack.py` 打包临时树 → `zipcheck.py` 校验，退出码 0，
   `[+] 完整性校验通过: 共 3 个文件, SHA256 全部一致`。
+
+---
+
+## §63. 内置名单单一真源 + 内置语义收紧 + hmspush/tricky_store 排除（2026-11-30）
+
+### 用户需求（四条，合并主线）
+1. 把所有散落的默认包名抽成单独变量，合并为**有且只有一个**的内置名单变量，原位置引用它，同时保留原位置的自定义能力。
+2. 内置语义改为：**内置无论如何都参与执行**，外部用户配置不决定内置行为（无障碍、多任务锁等）。追加内置包名 `com.byyoung.setting`。
+3. 内置包名默认从 hmspush / tricky_store 配置中忽略。
+4. 若这两个配置中**已存在**内置包名，要**主动移除**。
+5. 把旧的 `guard` 语义彻底移除，文档同步。
+
+### 落地 1：`core/BuiltinPackages.kt`（新建，单一真源）
+历史上同一批包名被抄了 4 份、格式还不一致：
+
+| 位置 | 原格式 |
+|---|---|
+| `KeepAliveList.DEFAULT_PACKAGES` | 纯包名 |
+| `OomProtectList.DEFAULT_PACKAGES` | 纯包名 |
+| `ConfigManager.DEFAULT_DOZE_CONF` | `+pkg` 前缀 |
+| `ConfigManager.DEFAULT_HMA_MORE_BLACK` | 纯包名 |
+
+结果：加一个包要改四处，漏一处就出现「保活了但没进 Doze」的割裂状态。
+
+`BuiltinPackages` 结构：
+- `CATEGORIES: Map<String, List<String>>` —— 三类目：`keepalive`（9 项）、`doze`（9 项）、`hma`（5 项）。
+- `ALL: List<String>` —— 三类并集（去重、保序），即「万能通用内置配置」。未知类目一律回退到 `ALL`（保守：宁可多保护，不可漏保护）。
+- `of(category)` / `isBuiltin(pkg)` / `renderDoze()`（`+pkg`）/ `renderPlain()` / `merge()` / `mergeIntoText()`。
+
+内置名单（2026-11-30 实状）：
+```
+keepalive / doze：
+  app.operit
+  app.operit.accessibility
+  com.ai.assistance.operit
+  com.ai.assistance.operit.accessibility
+  com.catchingnow.np
+  com.omarea.vtools
+  li.songe.gkd
+  moe.shizuku.privileged.api
+  com.byyoung.setting          <- 本轮新增
+hma：
+  Operit 四包 + com.byyoung.setting
+```
+
+### 落地 2：语义收紧——内置无条件参与
+- `BuiltinConfig.isGuardEnabled()` 恒返回 `true`；`guardPackages()` 直接返回全部内置应用。
+- `KeepAliveList.read` / `effectivePackages` / 两条 doze 读取路径**末尾强制并入**内置项。
+- 删除 `OomProtectList` 里「剔除内置应用」的反向逻辑（见 §51 的失效标注）。
+- 保留的自定义位：各位置仍可**追加**条目，但**无法移除**内置项。
+
+### 落地 3：`guard` 字段整体删除
+- `BuiltinConfig.Entry` 去掉 `guard`，只剩 `oom`：文件格式 `<pkg>=<oom>`。
+- 新增 `parseOom(rhs)`：取 `substringAfterLast(',')`，**兼容**旧格式 `<pkg>=<guard>,<oom>`。
+- 旧文件里若只写 `pkg=0`（旧 guard=0 语义），新格式会解析成 `oom=0`：这正是期望值，旧 guard 不再有任何意义。
+- `set(rootDir, pkg, guard, oom)` 保留 `guard` 参数仅为**兼容既有调用方**（HTTP API 仍可能传），内部不产生任何效果；仅当调用方明确给了 `oom` 才写。
+- `writeAll` 渲染为单列 `<pkg>=<oom>`。
+- `SelfTest` 两条旧断言与新语义相反（旧：「守护开关」断言已关闭数量、「OOM 保护」断言未勾选者不应在名单中），
+  已反转为：被排除必须**恒为 0**、全部内置应用**必须生效**。
+- `Main.kt` 模块描述去掉「可逐项关闭」表述。
+
+### 落地 4：hmspush / tricky_store 排除（含主动移除）
+实现集中在 `core/HmspushTargetList.kt`：
+
+| 位置 | 作用 |
+|---|---|
+| 约 242 行 `rebuild()` | `if (BuiltinPackages.isBuiltin(pkg)) continue` —— 丢弃历史遗留条目 |
+| 约 305-309 行 `sync()` 入口 | `builtinAll` 双端过滤 `filteredCandidates` / `filteredInstalled` |
+| 约 345 行 墓碑循环 | 内置包**不写墓碑**（否则将来名单变动会被墓碑永久压制） |
+| 约 376 行 `toRemove` | `existing.filter { whitelist.contains(it) \|\| BuiltinPackages.isBuiltin(it) }` |
+| 约 590 行 `isExcluded()` | 纳入 `BuiltinPackages.isBuiltin` 判断 |
+
+`TrickyStoreTargetList.sync(candidates)` 内部就是 `IncrementalTargetList.sync(spec, candidates, candidates)`，
+两端均被过滤，所以 **tricky_store 自动同样生效**，无需单独改。
+
+#### ⚠️ 本轮修掉的一个真实缺陷（重要）
+仅让 `rebuild()` 静默丢弃内置包是**不够**的：`needWrite` 判定为
+```kotlin
+!(toRemove.isEmpty() && toAdd.isEmpty() && deduped <= 0 && conf.exists())
+```
+内置包若只被 `rebuild()` 丢弃而**不计入 `toRemove`**，当文件里只有内置包且无新增时，
+`needWrite=false` → **文件永不重写** → 内置包永远赖在列表里。
+> 设备侧实证（新 dex 部署前）：`app.removed` / `target.removed` 里已有内置包名的墓碑
+> （时间戳 `1795882250025`），但 `app.conf`（469 行）与 `target.txt`（610 行）**仍然保留**这些包名，
+> 且两类文件 mtime 同为 `02:24` —— 同一轮写入：墓碑写了，目标文件却没重写。
+
+**修正**：让内置包进入 `toRemove`（于是 `needWrite` 为真，文件被真正重写），
+同时保持内置包**不写墓碑**。
+
+### 构建与产物核验（本机 proot，真实输出）
+`assembleRelease` 在 ARM64 proot 下仍必败于 AAPT2 daemon（qemu 用户态 stdin EOF），
+仍走 d8 直出。本轮关键点：**kotlin-stdlib 必须作为 d8 的【输入】位置参数，不能放 `--classpath`**，
+否则不打包 stdlib（只有 173 个项目类 → 约 782 KB），放进去后才是 2.85 MB 的完整产物。
+
+```
+D8=/opt/android-sdk/build-tools/37.0.0/d8
+AJ=/opt/android-sdk/platforms/android-37.1/android.jar
+KS=<kotlin-stdlib-2.2.21.jar>
+CLS=app/build/intermediates/built_in_kotlinc/release/compileReleaseKotlin/classes
+mkdir -p /tmp/dexfinal
+$D8 --release --min-api 31 --output /tmp/dexfinal --lib $AJ $KS $(find $CLS -name '*.class')
+```
+
+| 项 | 旧 `Main.dex` | 新 `Main.dex` |
+|---|---|---|
+| 大小 | 2,855,032 B | **2,857,584 B** |
+| md5 | `fced55ebacda99ba27f00785745de1aa` | **`50e89b0dbbb4937cdde6b98ed3c8f945`** |
+| sha256 | — | `81e82191ec64d207bf47ed006f1c5fa2d61b68f652ff1a490faa369efb777fb8` |
+| 类数（头偏移 96） | 1386 | **1388** |
+
+类级差异（自写 dex 解析器比对，非 `dexdump`——后者是 x86_64 二进制在 proot 里跑不了）：
+```
+only_new = 3   Lio/.../core/BuiltinPackages;
+               Lkotlin/SafePublicationLazyImpl$0;            (stdlib 合成)
+               Lkotlin/concurrent/atomics/AtomicsKt__Atomics_jvmKt$0;
+only_old = 1   Lio/github/fairyxh/zhangsystemdex/R;
+common   = 1385
+```
+**关于 `R` 类消失**：`R` 由 `:app:processReleaseResources` 生成（该 task 在 proot 下失败），
+实测其**零字段、零静态值**，只有一个合成构造器；全工程 `R.xxx` 引用数 = **0**，
+`res/` 目录 0 文件，`AndroidManifest.xml` 仅 174 B 且无 activity。→ 删除安全。
+
+`pack.sh` 前置校验三项均通过：`webroot/index.html` 存在、`Main.dex` 含 `HttpBackend` 标记、
+含 `com.byyoung.setting` 字符串（旧 dex 中命中 0 次，新 dex 1 次，证明改动真的进了产物）。
+
+### 验证边界（未做的部分，不要当成已完成）
+- 本轮**未**把新 dex 刷入设备，也**未**在真机上验证「内置包从 app.conf/target.txt 被清掉」。
+  部署后应看：`grep -c -e app.operit /data/adb/hmspush/app.conf` 从 7 变 0、
+  `/data/adb/tricky_store/target.txt` 同样趋 0，且 `app.removed` / `target.removed` 中**不新增**内置包名。
+- `./gradlew :app:compileReleaseKotlin` `BUILD SUCCESSFUL`（本次 39s）只证明 Kotlin 编译通过，
+  **不等于** dex 可被 ART 加载；可加载性仍需重启后看 daemon 是否被 `service.sh` 拉起。

@@ -319,10 +319,14 @@ daemon 内置 `HttpBackend`，监听 `http://127.0.0.1:26437`，为 WebUI 与脚
 
 ## 7.7 内置应用守护与 OOM 保护
 
-- **内置应用**（随模块挂载为系统应用，如 Shizuku/GKD/通知滤盒/Operit 等）默认保活、不听从开关，
-  可在 WebUI「内置应用」页**逐应用**关闭守护、或勾选 OOM 保护；
+- **内置应用**（随模块挂载为系统应用，如 Shizuku/GKD/通知滤盒/Operit 等）
+  **无条件参与**保活、Doze 白名单、多任务锁与无障碍/通知保活，
+  **不受用户配置影响，也不存在关闭入口**（开关已于 2026-11-30 移除）。
+  内置名单唯一真源为 `core/BuiltinPackages.kt`；内置包还会被从 hmspush / tricky_store 配置中**排除并主动移除**。
+  在 WebUI「内置应用」页仅可勾选是否额外参与 **OOM 保护**；
   **含无障碍服务或通知使用权组件的应用强制 OOM**（不可关）。
-  配置：`builtin_guard.conf`（`pkg=guard,oom`）、`builtin_forced.conf`（异步探测缓存）。
+  配置：`builtin_guard.conf`（`pkg=oom`；旧格式 `pkg=guard,oom` 仍可读，guard 列忽略）、
+  `builtin_forced.conf`（异步探测缓存）。
 - **OOM 保护**（`OomProtectModule`，周期 5s）：把生效名单内应用的 `oom_score_adj` 设为 **≈ -500**
   （主 -500 / 子 -450），并在每次 tick **实地读回**——被系统 AMS 覆盖后会 ≤5s 自动纠回。
   **绝不触碰 `system_server`/`init`/`zygote*` 等系统核心进程**。

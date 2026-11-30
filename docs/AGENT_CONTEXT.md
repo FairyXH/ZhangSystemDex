@@ -2620,3 +2620,57 @@ AOSP 全树构建要求 64 GB+ RAM 与数百 GB 磁盘，本机 `/data` 仅剩 5
 ### 若未来真的需要 APK
 可行路径只有一条：用 Android Studio / 官方 SDK 在 x86_64 主机上正常 `assembleRelease`
 （AAPT2 官方二进制天然可跑），而不是自己编 aapt2。
+
+---
+
+## §65. 母版同步（2026-11-30 11:38，可交付）
+
+母版路径：`/data/media/0/Download/Files/ZhangProtect-Android`（设备上同时可以从 proot 的 `/sdcard/...` 读）。
+
+### 重要发现：母版 UI 与仓库 UI 不是同一条线
+母版 `webroot/index.html` = **3191 行 / 157,834 B**，仓库源 = **2795 行 / 139,473 B**。
+diff：母版独有 460 行、仓库独有 64 行。母版多出来的是一整套
+**「设置页胶囊式分类导航」**：`.pillbar` / `.pill` / `.subpane` + 6 个分类
+（守护 / OOM / 通知 / 调试 / 常规 / hmspush）+ `settingsPills` 切面板逻辑。这套功能仓库里没有。
+
+> ⚠️ **绝对不能拿仓库源覆盖母版 UI**，会删掉整个胶囊导航。
+> 本轮采用的做法：以母版 UI 为底，只定点修掉 guard 旧语义，再写回。
+
+### 本次写入母版的两个文件
+| 文件 | 旧 md5 | 新 md5 | 旧大小 | 新大小 |
+|---|---|---|---|---|
+| `Main.dex` | `fced55ebacda99ba27f00785745de1aa` | **`50e89b0dbbb4937cdde6b98ed3c8f945`** | 2,855,032 | **2,857,584** |
+| `webroot/index.html` | `ae2a07e158b5c39fbf132a6df6b96d22` | **`f2aba321841244af1d61833b1016ce7b`** | 157,834 | **157,529** |
+
+母版 dex = 仓库 `Main.dex`，md5 完全一致（1388 类，头 `64 65 78 0a 30 33 39 00`）。
+
+### 母版 UI 的定点修补（仅三处语义，胶囊导航一行未动）
+1. 说明卡（约 435-439）：`逐项开关` / 「守护」启用后…可逐项关闭 → 改为「无条件参与…无关闭入口」
+2. `renderBuiltinRows` 里的守护复遁框（`gIn` + `.sw` 开关 + `setBuiltinGuard(...,{guard})` 监听）
+   → 改为只读 `<span>守护·恒开</span>`；同时修掉 `gBox/gWrap` 双重挂载的 DOM 缺陷
+3. 通知/无障碍保活说明（原 554/584）：「可在「守护」页按应用独立关闭」→「无条件…不受用户配置影响」
+
+验证：`node --check` 通过；标签平衡 `div 606/606`、`span 31/31`、`section 5/5`、`script 1/1`；
+`settingsPills` / `pillbar` 均保留；旧语义关键词命中 **0**。
+
+### 交付前核验（全部通过）
+- `pack.sh` 前置检查：`webroot/index.html` ✅、`webroot/config.json` ✅、
+  `Main.dex` ✅、含 `HttpBackend` 标记 ✅
+- 母版全树无零字节文件
+- 母版内 `Main.dex` / `index.html` **各只有一份**，无影子副本
+- 母版内无 `*.bak*` / `*.old` 残留（备份已移到
+  `/data/media/0/Download/_zhang_backup_20261130_113815/`，不在打包范围内）
+
+### 踩坑：proot 无法直接覆盖 /sdcard 上的文件
+`cp Main.dex /sdcard/.../Main.dex` 报 `failed to close: Operation not permitted`
+（proot 对它自己的 FUSE 视图里**已存在**的文件覆盖受限；新建文件可以）。
+绕路：proot 先写到 `/sdcard/Download/_deploy_tmp/`（新建），
+再由 android-system shell 以 root `cp -f` 进母版，写完删中转目录。
+
+### 未做（刷机后需回填）
+本轮**只更新母版和仓库，未刷入设备**。设备当前仍是旧 dex
+（`/data/adb/modules/Zhang/Main.dex` = `fced55eb...`）。刷入后应四处一致：
+```
+仓库根 Main.dex = 母版 Main.dex = /data/adb/modules/Zhang/Main.dex = /data/adb/Zhang/Main.dex
+全部应为 50e89b0dbbb4937cdde6b98ed3c8f945
+```

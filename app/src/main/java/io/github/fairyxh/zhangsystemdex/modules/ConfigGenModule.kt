@@ -217,7 +217,7 @@ class ConfigGenModule(
         val installed = AppListProvider.allPackages()
         val gamePause = GameListProvider.games().toSet()
         val candidates = AppListProvider.thirdPartyPackages()
-            .filter { !HmspushTargetList.isExcluded(it) && it !in gamePause }
+            .filter { !HmspushTargetList.isExcluded(File(ctx.config.rootDir), it) && it !in gamePause }
         val r = HmspushTargetList.sync(candidates, installed)
         if (r.changed) {
             Logger.i(

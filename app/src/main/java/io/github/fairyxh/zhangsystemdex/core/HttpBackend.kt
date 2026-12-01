@@ -2481,7 +2481,7 @@ class HttpBackend(
         //       .local "excluded" + CollectionsKt.sorted(Iterable)
         val excluded = try {
             AppListProvider.allPackages()
-                .filter { HmspushTargetList.isExcluded(it) }
+                .filter { HmspushTargetList.isExcluded(File(ctx.config.rootDir), it) }
                 .sorted()
         } catch (t: Throwable) {
             Logger.w(name, "枚举被排除应用失败: ${t.message}")
@@ -2510,7 +2510,7 @@ class HttpBackend(
         try {
             val all = AppListProvider.allPackages()
             installed = all
-            candidates = all.filter { !HmspushTargetList.isExcluded(it) }
+            candidates = all.filter { !HmspushTargetList.isExcluded(File(ctx.config.rootDir), it) }
         } catch (t: Throwable) {
             Logger.w(name, "同步失败（应用枚举不可用）: ${t.message}")
             return jsonError("同步失败（应用枚举不可用）")

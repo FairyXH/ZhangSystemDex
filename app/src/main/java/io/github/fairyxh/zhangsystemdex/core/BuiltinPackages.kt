@@ -195,6 +195,18 @@ object BuiltinPackages {
     fun isBuiltin(pkg: String): Boolean = pkg in CORE || pkg in lsposedPackages
 
     /**
+     * 是否为生效内置包（CORE ∪ 用户追加 ∪ LSPosed）。
+     *
+     * 有 rootDir 上下文时应优先用本重载，否则 `universal_extra.conf` 里的
+     * 用户追加项在 hmspush / tricky_store 排除中会失效。
+     */
+    fun isBuiltin(rootDir: java.io.File?, pkg: String): Boolean {
+        if (pkg in lsposedPackages || pkg in CORE) return true
+        if (rootDir == null) return false
+        return pkg in userAppend(rootDir)
+    }
+
+    /**
      * 渲染成 `doze.conf` 风格（每行 `+pkg`）。
      *
      * `+` 前缀是 ColorOS Doze 白名单的「强制加入」标记，

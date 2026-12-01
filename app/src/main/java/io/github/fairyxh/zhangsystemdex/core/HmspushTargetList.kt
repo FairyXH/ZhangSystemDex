@@ -36,7 +36,17 @@ object IncrementalTargetList {
         val whitelistName: String?,
         val header: List<String> = emptyList(),
         val seed: List<String> = emptyList(),
-        val tag: String = "IncrementalTargetList"
+        val tag: String = "IncrementalTargetList",
+        /**
+         * Zhang 运行期配置根（`/data/adb/Zhang`）。
+         *
+         * 不用于本模块自己的文件（那些在 [dir]），只用于读取**全局名单**
+         * 相关的配置：`universal_extra.conf`（用户追加）。
+         * 放在 Spec 里而不是多一层函数参数，是为了让所有 `isBuiltin()`
+         * 调用点（sync / readWhitelist / filterNew 内部）都能拿到同一份名单，
+         * 不必逐层透传。
+         */
+        val rootDir: File = File("/data/adb/Zhang")
     ) {
         /** smali line 451 */
         val conf: File get() = File(dir, confName)
@@ -239,7 +249,7 @@ object IncrementalTargetList {
             // 内置包：即使原本就在 target 列表里，也直接丢弃（不重建、不保留）。
             // 这是「从 hmspush / tricky_store 配置中忽略内置应用」的落地点：
             // 下一轮 sync 会把历史遗留的内置条目从文件里清掉。
-            if (BuiltinPackages.isBuiltin(pkg)) continue
+            if (BuiltinPackages.isBuiltin(spec.rootDir, pkg)) continue
             if (!existing.contains(pkg)) continue
 
             if (!seen.add(pkg)) {
@@ -304,7 +314,9 @@ object IncrementalTargetList {
         //
         // 注意：这里用 [BuiltinPackages.ALL]（并集）而非某一类目，因为
         // 「是否该被伪装」与「是否该被保活」无关，口径应最宽。
-        val builtinAll = BuiltinPackages.of("").toHashSet()
+        // 含 CORE + universal_extra.conf + LSPosed，代码层直接生效，
+        // 不依赖目标配置文件里有没有写这些包。
+        val builtinAll = BuiltinPackages.effectiveAll(spec.rootDir).toHashSet()
         val filteredCandidates = candidates.filter { it !in builtinAll }
         val filteredInstalled = installedPackages.filter { it !in builtinAll }
 
@@ -342,7 +354,7 @@ object IncrementalTargetList {
         for (pkg in knownSet) {
             // 内置包不写墓碑：它们是被规则主动移除的，不是「用户删除过」。
             // 若写墓碑，将来内置名单再变化时会被墓碑永久压制。
-            if (BuiltinPackages.isBuiltin(pkg)) continue
+            if (BuiltinPackages.isBuiltin(spec.rootDir, pkg)) continue
             if (installed.contains(pkg)) continue
             if (whitelist.contains(pkg)) continue
             if (removedMap.containsKey(pkg)) continue
@@ -373,7 +385,7 @@ object IncrementalTargetList {
         // rebuild 丢掉而不计入 toRemove，那么「文件里只有内置包、无新增」时
         // needWrite=false → 文件永不重写 → 内置包永远赖在列表里。
         val toRemove = existing.filter {
-            whitelist.contains(it) || BuiltinPackages.isBuiltin(it)
+            whitelist.contains(it) || BuiltinPackages.isBuiltin(spec.rootDir, it)
         }
 
         // line 198-201：从现有集合中去掉白名单项
@@ -584,10 +596,20 @@ object HmspushTargetList {
      *
      * 两类排除：
      *   1. 正则命中（微信 / ToDesk / 钱包 / OPPO 系 / 小米系 / HyperOS）；
-     *   2. **内置应用**（[BuiltinPackages]）——见 [IncrementalTargetList.sync] 的说明。
+     *   2. **生效内置名单**（[BuiltinPackages.CORE] ∪ `universal_extra.conf` ∪ LSPosed），
+     *      见 [IncrementalTargetList.sync] 的说明。
+     *
+     * [rootDir] 指向 `/data/adb/Zhang`（全局配置根），用于读取 `universal_extra.conf`。
+     * 传 null 时只认 [BuiltinPackages.CORE] 与 LSPosed 扫描结果。
      */
-    fun isExcluded(pkg: String): Boolean =
-        BuiltinPackages.isBuiltin(pkg) || EXCLUDE_PATTERN.containsMatchIn(pkg)
+    fun isExcluded(rootDir: java.io.File?, pkg: String): Boolean =
+        BuiltinPackages.isBuiltin(rootDir, pkg) || EXCLUDE_PATTERN.containsMatchIn(pkg)
+
+    /**
+     * 兼容单参调用：回退到 [spec] 的全局根目录，保证用户追加项恒定生效，
+     * 不依赖目标配置文件里是否写了这些包。
+     */
+    fun isExcluded(pkg: String): Boolean = isExcluded(spec.rootDir, pkg)
 }
 
 /**

@@ -185,3 +185,63 @@ META-INF  system  sqlite_lib  tools  webroot  ZhangSetting  docs
 | `webroot/config.json` | `d01d5fc7...` 与已安装一致 |
 | 运行期污染（system_ext/product/data/bak） | 均**不存在** |
 | `Main.dex` 标记 | HttpBackend、ensureBaseDirs、SelfOomGuardModule 齐全 |
+
+## 九、事故记录：误在已安装目录打包（2026-12-01）
+
+### 现象
+
+发布时 `pack.sh` 在 `/data/adb/modules/Zhang/` 执行，产物落到
+`/data/adb/modules/ZhangProtect-Android.zip`（527120577 B），被当成正式发布包。
+
+### 为什么是错的
+
+`pack.sh` 的 `SRC` 取脚本自身所在目录。已安装模块目录是 KernelSU 解包后
+的精简副本，**不含 `META-INF/`**，而 `META-INF/com/google/android/update-binary`
+是 KernelSU/Magisk 安装器的入口。缺它的 zip 装不上。
+
+### 两者实测差异
+
+| 项 | 真母版 | 已安装目录 |
+|---|---|---|
+| 顶层条目 | **38** | 36 |
+| `META-INF/` | 有 | **无** |
+| `README.md` | 有 | 无 |
+| `pack.sh` md5 | `1869dcb9659ac859cc6db62a033717b8` | 同（脚本本身一致） |
+| 打包文件数 | **112** | 111 |
+
+### 判据
+
+```sh
+unzip -l <zip> | grep -q 'META-INF/com/google/android/update-binary' \
+  && echo "可刷入" || echo "不是模块包"
+```
+
+### 另一个坑：备份命名躲过净化
+
+首次在母版同步 dex 时备份为 `Main.dex.pre_sync_20261201_115031`。
+`pack.sh` 的净化规则只匹配 `.pre_vN` / `Main.dex.bak*` / `Main.dex.old`，
+这个名字不在其中，于是 **2.8MB 的旧 dex 被原样打进包**（113 文件 / 175 条目）。
+
+**规则**：母版内不留任何 `Main.dex*` 备份。要留就放母版外面，
+例如 `/data/adb/Zhang/Main.dex.bak.*` 或直接依赖 git 历史。
+
+### 正确处理流程
+
+```sh
+M=/data/media/0/Download/Files/ZhangProtect-Android
+
+# 1. 确认是真母版（必须有 META-INF 和 README.md）
+test -d "$M/META-INF" && test -f "$M/README.md" || echo "路径错了"
+
+# 2. 同步 dex（不要留备份在母版内）
+cp -f <新dex> "$M/Main.dex"
+
+# 3. 确认母版内只有一份 Main.dex
+ls -A "$M" | grep -c '^Main\.dex'      # 期望 1
+
+# 4. 用母版自己的 pack.sh 打包
+cd "$M" && sh pack.sh
+
+# 5. 验证产物可刷入 + dex 正确
+unzip -l /data/media/0/Download/Files/ZhangProtect-Android.zip | grep -E 'META-INF/com/google/android/update-binary|Main.dex'
+```

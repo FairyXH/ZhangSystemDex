@@ -165,7 +165,7 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
         }
         result.addAll(xposedModules)
         // 内置项无条件生效：不因 doze.conf 内容或 only_base_enable 开关而缺失。
-        result.addAll(BuiltinPackages.of("doze"))
+        result.addAll(BuiltinPackages.effectiveOf(ctx.config.rootDir, "doze"))
         return result.toList()
     }
 

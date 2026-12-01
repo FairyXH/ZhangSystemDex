@@ -304,7 +304,7 @@ object IncrementalTargetList {
         //
         // 注意：这里用 [BuiltinPackages.ALL]（并集）而非某一类目，因为
         // 「是否该被伪装」与「是否该被保活」无关，口径应最宽。
-        val builtinAll = BuiltinPackages.ALL.toHashSet()
+        val builtinAll = BuiltinPackages.of("").toHashSet()
         val filteredCandidates = candidates.filter { it !in builtinAll }
         val filteredInstalled = installedPackages.filter { it !in builtinAll }
 

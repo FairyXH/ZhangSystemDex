@@ -183,7 +183,7 @@ class PowerOptimizer(
         } catch (_: Throwable) {
         }
         // 内置项无条件生效：即使用户删掉 doze.conf 里内置行，也在这里补回。
-        out.addAll(BuiltinPackages.of("doze"))
+        out.addAll(BuiltinPackages.effectiveOf(config.rootDir, "doze"))
         return out
     }
 

@@ -70,7 +70,7 @@ object OomProtectList {
         val out = LinkedHashSet<String>()
         out.addAll(read(rootDir))
         // 内置项无条件参与 OOM 保护：用户清空 oom_protect.conf 也不影响。
-        out.addAll(BuiltinPackages.of("keepalive"))
+        out.addAll(BuiltinPackages.effectiveOf(rootDir, "keepalive"))
         // 保活名单（通知/无障碍）里的**用户自选**应用自动纳入 OOM 保护。
         //
         // ## 语义变更（2026-11-30）

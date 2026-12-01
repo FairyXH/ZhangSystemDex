@@ -450,6 +450,9 @@ class ConfigManager(private val modDir: String) {
         copyOrInit("notification.conf", DEFAULT_NOTIFICATION_CONF)
         copyOrInit("autorun.conf", DEFAULT_AUTORUN_CONF)
         copyOrInit("HideMyAppList_MoreBlack.txt", DEFAULT_HMA_MORE_BLACK)
+        // 全局万能名单的用户追加项（一行一个包名，# 注释）。
+        // 只做加法：写入的包视同内置包，享受与 BuiltinPackages.CORE 相同的待遇。
+        copyOrInit(BuiltinPackages.USER_APPEND_FILE, DEFAULT_UNIVERSAL_EXTRA)
         copyOrInit("power_bg_stop_list.conf", DEFAULT_POWER_BG_STOP_LIST)
         // OOM 保护名单（一行一个包名，默认内置 Operit/滤盒/Scene/GKD）
         copyOrInit(io.github.fairyxh.zhangsystemdex.core.OomProtectList.FILE_NAME,
@@ -847,6 +850,18 @@ class ConfigManager(private val modDir: String) {
                 "com.mojang.minecraftpe\n" +
                 "com.tencent.tmgp.sgame\n" +
                 "com.tencent.tmgp.pubgmhd\n"
+
+        /**
+         * 全局万能名单的用户追加项默认内容。
+         *
+         * 默认为空（只有注释）：不预设任何用户意图。用户写入的包名会被并入
+         * [BuiltinPackages.effectiveAll]，从而在保活 / Doze / HMA 黑名单池中
+         * 全部生效。
+         */
+        val DEFAULT_UNIVERSAL_EXTRA: String =
+            "# 全局万能名单（用户追加）：一行一个包名，# 开头为注释\n" +
+                "# 这里的包会被视同内置包：无条件保活、进 Doze 白名单、进 HMA 黑名单池。\n" +
+                "# 只做加法，不能用来移除已有的内置项。\n"
 
         val DEFAULT_HMA_MORE_BLACK: String =
             "# user blacklist: one package name per line, appended to the hidden list\n" +

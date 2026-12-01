@@ -100,7 +100,7 @@ object KeepAliveList {
         val out = LinkedHashSet<String>()
         out.addAll(list)
         // 通用内置名单：无条件参与，外部配置无法剔除。
-        out.addAll(BuiltinPackages.of("keepalive"))
+        out.addAll(BuiltinPackages.effectiveOf(rootDir, "keepalive"))
         try {
             out.addAll(builtinPackages(rootDir))
         } catch (t: Throwable) {

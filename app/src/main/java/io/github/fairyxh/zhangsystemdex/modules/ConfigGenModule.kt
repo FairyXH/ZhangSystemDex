@@ -1,6 +1,7 @@
 package io.github.fairyxh.zhangsystemdex.modules
 
 import io.github.fairyxh.zhangsystemdex.core.AppListProvider
+import io.github.fairyxh.zhangsystemdex.core.BuiltinPackages
 import io.github.fairyxh.zhangsystemdex.core.DaemonLoop
 import io.github.fairyxh.zhangsystemdex.core.DexContext
 import io.github.fairyxh.zhangsystemdex.core.FileUtils
@@ -57,6 +58,9 @@ class ConfigGenModule(
     fun generateHma(forceScan: Boolean) {
         try {
             val xposedPackages = scanner.scan(forceScan).map { it.packageName }.toSet()
+            // 扫描结果回写全局名单：LSPosed 模块自动成为「重点保护 + 隐藏目标」，
+            // 无需用户手工维护，也不需要在保活/OOM/Doze 里另外配一遍。
+            BuiltinPackages.updateLsposed(xposedPackages)
             val thirdParty = AppListProvider.thirdPartyPackages().toSet()
             val ime = AppListProvider.inputMethods()
             val games = GameListProvider.refresh(ctx.config.switch("read_game_list_enable")).toSet()
@@ -69,7 +73,13 @@ class ConfigGenModule(
             whiteSys.addAll(ime)
             whiteSys.addAll(games)
 
+            // 内置包名（含用户追加项）必须先进入黑名单池：
+            // 它们只作为「被隐藏目标」，绝不能自己进入 scope 被启用隐藏。
+            // 历史上这里漏掉 BuiltinPackages，导致 com.byyoung.setting、
+            // 以及在 LSPosed 扫描后又被清理出 xposedPackages 的模块漏进 scope。
+            val builtinAll = BuiltinPackages.effectiveAll(ctx.config.rootDir)
             val blackPool = linkedSetOf<String>()
+            blackPool.addAll(builtinAll)
             blackPool.addAll(xposedPackages)
             blackPool.addAll(extraBlacklist)
             blackPool.add("icu.nullptr.applistdetector")
@@ -219,11 +229,19 @@ class ConfigGenModule(
     }
 
     private fun readUserBlacklist(): List<String> {
+        // 注意：用户文件可能是旧版本写入的，未必包含后来新增的内置项。
+        // 因此这里返回「用户文件 ∪ 内置 hma 类目 ∪ 全局追加项」，保证内置项
+        // 不会因为文件陈旧而丢失。
+        val out = LinkedHashSet<String>()
         val f = File(ctx.config.rootDir, "HideMyAppList_MoreBlack.txt")
-        if (!f.exists()) return emptyList()
-        return f.readLines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
+        if (f.exists()) {
+            f.readLines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .forEach { out.add(it.removePrefix("+").trim()) }
+        }
+        out.addAll(BuiltinPackages.effectiveOf(ctx.config.rootDir, "hma"))
+        return out.filter { it.isNotEmpty() }.toList()
     }
 
     private fun scopeEntry(useWhitelist: Boolean): JSONObject {

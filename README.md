@@ -1,4 +1,34 @@
-# ZhangProtect / ZhangSystemDex
+<div align="center">
+
+<h1>ZhangProtect / ZhangSystemDex</h1>
+
+<p>基于 Magisk 的 Root 系统管理模块：核心逻辑由 Shell 迁移为 Kotlin Dex Daemon，以 root 身份常驻。</p>
+
+<img alt="Platform" src="https://img.shields.io/badge/Android-Magisk%20%2F%20KernelSU-3DDC84?logo=android&logoColor=white">
+<img alt="Kotlin" src="https://img.shields.io/badge/Core-Kotlin%20Dex%20Daemon-7F52FF?logo=kotlin&logoColor=white">
+<img alt="Root" src="https://img.shields.io/badge/Runtime-UID%200%20app__process-critical">
+<img alt="API" src="https://img.shields.io/badge/HTTP%20API-127.0.0.1%3A26437-1f6feb">
+<img alt="License" src="https://img.shields.io/badge/license-%E6%9C%AA%E5%A3%B0%E6%98%8E-lightgrey">
+
+</div>
+
+<p align="center">
+🇨🇳 <a href="./README.md">简体中文</a> | 🇺🇸 <a href="./README.en.md">English</a>
+</p>
+
+## 目录
+
+- [1. 架构总览](#1-架构总览)
+- [2. 模块目录文件](#2-模块目录文件)
+- [3. 功能开关 switches.conf](#3-功能开关-switchesconf)
+- [4. 周期高占用任务](#4-周期高占用任务heavy_task_enable默认-true)
+- [5. 功能模块详解](#5-功能模块详解)
+- [6. 线程与日志](#6-线程与日志)
+- [7. 调试](#7-调试)
+- [8. 已知限制与注意事项](#8-已知限制与注意事项)
+- [9. 版本记录](#9-版本记录)
+
+---
 
 基于 Magisk 的 Root 系统管理模块。核心长期运行逻辑已由 Shell 迁移为 **Kotlin Dex Daemon**，
 通过 `app_process` 以 root 身份运行，无需 Activity / Application 生命周期，单一 `Main.dex`。

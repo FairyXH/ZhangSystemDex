@@ -41,3 +41,4 @@ __pycache__/
 
 # Kotlin 编译缓存
 .kotlin/
+.mimosa/

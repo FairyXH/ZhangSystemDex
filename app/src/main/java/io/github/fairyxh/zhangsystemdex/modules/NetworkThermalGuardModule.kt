@@ -16,8 +16,10 @@ import java.util.concurrent.TimeUnit
  *    持续清零即可保持网络射频不受温控降档。
  *
  * 2) tether egress qdisc：热点下行接口被 netd 挂了 htb 根类且速率停留在
- *    10Mbit（实测 1.15MB/s，清除后 10.7MB/s）。检测到 htb 且根类速率
- *    <= 100Mbit 时替换为 fq，并记录原状供 onStop 回滚。
+ *    10Mbit（实测 1.15MB/s，抬升后 10.7MB/s）。检测到 htb 且根类速率
+ *    <= 100Mbit 时，用 class change 把根类抬到 10Gbit。
+ *    刻意不删不改 qdisc 拓扑，保留 netd 对该 qdisc 的接管能力；
+ *    onStop 时把根类速率还原为原值，绝不用 qdisc replace 重建。
  *
  * 刻意不做：不写 scaling_max_freq / msm_performance cpu_max_freq /
  * soft_limit_enable（CPU 降频按用户要求保留）；不碰 thermal_zone 的
@@ -56,28 +58,46 @@ class NetworkThermalGuardModule(ctx: DexContext) : DaemonLoop(ctx, INTERVAL_MS, 
     private val tetherPrefixes = listOf("wlan", "ap_br_", "softap", "swlan")
 
     private val clearedOnce = HashSet<String>()
-    private val qdiscOriginal = HashMap<String, String>()
+    private var lastTcCheck = 0L
+    private var lastTetherSet: List<String> = emptyList()
+
+    /** iface -> 原始根类速率文本（如 "10Mbit"），用于 onStop 还原。 */
+    private val originalRate = HashMap<String, String>()
 
     override fun onStart() {
         val devices = resolveCoolingDevices()
         Logger.i(name, "网络满速守护已启动；命中网络降温装置 ${devices.size} 个（CPU 节点不在范围内）")
         clampCooling(devices)
-        clearTetherThrottle()
+        val ifaces = tetherInterfaces()
+        lastTetherSet = ifaces
+        lastTcCheck = System.currentTimeMillis()
+        clearTetherThrottle(ifaces)
     }
 
     override fun tick() {
+        // 纯 sysfs 读写，无子进程，3s 一次开销可忽略
         clampCooling(resolveCoolingDevices())
-        clearTetherThrottle()
+
+        // tc 需要 fork；退避到 10s，并在热点接口集合变化时立即检查。
+        val now = System.currentTimeMillis()
+        val ifaces = tetherInterfaces()
+        if (now - lastTcCheck >= TC_INTERVAL_MS || ifaces != lastTetherSet) {
+            lastTcCheck = now
+            lastTetherSet = ifaces
+            clearTetherThrottle(ifaces)
+        }
     }
 
     override fun onStop() {
-        for ((iface, kind) in qdiscOriginal) {
+        // 只把速率改回原值；绝不 qdisc replace，否则会重建 qdisc 并抹掉 netd 的类。
+        for ((iface, rate) in originalRate) {
             if (File("/sys/class/net/$iface").exists()) {
-                tc("qdisc", "replace", "dev", iface, "root", kind)
+                tc("class", "change", "dev", iface, "parent", "1:",
+                    "classid", "1:1", "htb", "rate", rate, "ceil", rate)
             }
         }
-        qdiscOriginal.clear()
-        Logger.i(name, "网络满速守护已停止")
+        originalRate.clear()
+        Logger.i(name, "网络满速守护已停止；已还原根类速率")
     }
 
     /** 扫描 cooling_device，按 type 精确匹配白名单。 */
@@ -108,8 +128,8 @@ class NetworkThermalGuardModule(ctx: DexContext) : DaemonLoop(ctx, INTERVAL_MS, 
      * 清除 tether 下行接口上的异常 htb 限速。
      * 只处理根 qdisc 是 htb 且根类速率 <= 100Mbit 的情况。
      */
-    private fun clearTetherThrottle() {
-        for (iface in tetherInterfaces()) {
+    private fun clearTetherThrottle(ifaces: List<String>) {
+        for (iface in ifaces) {
             val qdiscLine = tc("qdisc", "show", "dev", iface).second.lineSequence().firstOrNull().orEmpty()
             if (!qdiscLine.contains("htb")) continue
 
@@ -120,7 +140,7 @@ class NetworkThermalGuardModule(ctx: DexContext) : DaemonLoop(ctx, INTERVAL_MS, 
             // 保留后续 netd 对该 qdisc 的接管能力（避免破坏热点）。
             val raised = tc("class", "change", "dev", iface, "parent", "1:",
                 "classid", "1:1", "htb", "rate", RAISE_RATE, "ceil", RAISE_RATE)
-            if (qdiscOriginal.putIfAbsent(iface, "htb") == null) {
+            if (originalRate.putIfAbsent(iface, formatRate(rateKbit)) == null) {
                 Logger.i(name, "检测到 $iface 被 htb 限速 ${rateKbit / 1000}Mbit，尝试抬到 $RAISE_RATE（${textOf(raised)}）")
             }
 
@@ -129,6 +149,13 @@ class NetworkThermalGuardModule(ctx: DexContext) : DaemonLoop(ctx, INTERVAL_MS, 
                 Logger.i(name, "$iface 限速已抬升至 ${verify / 1000}Mbit")
             }
         }
+    }
+
+    /** Kbit 数值还原成 tc 可接受的速率串。 */
+    private fun formatRate(kbit: Long): String = when {
+        kbit >= 1_000_000L && kbit % 1_000_000L == 0L -> "${kbit / 1_000_000L}Gbit"
+        kbit >= 1_000L && kbit % 1_000L == 0L -> "${kbit / 1_000L}Mbit"
+        else -> "${kbit}Kbit"
     }
 
     private fun textOf(result: Pair<Boolean, String>): String =
@@ -184,6 +211,9 @@ class NetworkThermalGuardModule(ctx: DexContext) : DaemonLoop(ctx, INTERVAL_MS, 
 
     private companion object {
         const val INTERVAL_MS = 3_000L
+
+        /** tc 子进程检查的最小间隔。 */
+        const val TC_INTERVAL_MS = 10_000L
 
         /** 抬升后的根类速率：取一个远高于无线实际上限的值。 */
         const val RAISE_RATE = "10Gbit"

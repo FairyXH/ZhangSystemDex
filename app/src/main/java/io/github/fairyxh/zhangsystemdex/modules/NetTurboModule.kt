@@ -223,13 +223,10 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
             }
         }
 
-        // ---- 7. CPU 最低频率：扫全部 policy，取各自可用的中位档 ----
-        for (policy in caps.cpufreqPolicies()) {
-            val freqs = caps.availableFrequencies(policy)
-            if (freqs.isEmpty()) continue
-            val median = freqs[freqs.size / 2]
-            writeIfChanged(File(policy, "scaling_min_freq"), median.toString())
-        }
+        // 刻意不触碰任何 CPU 频率节点（scaling_min_freq / scaling_max_freq）。
+        // 用户明确要求：网络优化只管网络，CPU 降频可接受。
+        // 历史教训：曾在此处写 scaling_min_freq，导致热控压低 max 后
+        // min==max 形成锁频，反而加剧发热。
     }
 
     /**

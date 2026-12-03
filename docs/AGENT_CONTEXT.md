@@ -2995,3 +2995,40 @@ bufferMax=64MB  backlog=30000  rps=32768(=8核×4096)  notsent_lowat=512KB
 **未验证**
 重启 daemon 后 `app_process` 在 ksu 域静默退出（老问题），已尝试脚本重启失败。
 需重启设备由 init 域拉起后验证推导值实际写入。
+
+### 2026-12-03 严重修正：移除误加的 CPU 锁频逻辑
+
+**问题（我引入的）**
+去硬编码改造时，把原代码只针对 `policy0` 的 `scaling_min_freq` 写入
+扩大成了遍历全部 policy，导致：
+```
+policy7: scaling_min=1939200  scaling_max=1939200  <-- min==max 锁频
+```
+热控压低 `max` 后，内核把 `min` 钳到 `max`，形成**频率锁定**，
+CPU 既不能降频也不能升频，反而加剧发热。
+直接违反用户「不动 CPU，只做网络层」的硬要求。
+
+**修复**
+删除 NetTurbo.refreshCore() 中全部 CPU 频率写入，只留注释说明历史教训。
+源码 `grep scaling_min_freq|scaling_max_freq` 计数 = 0。
+设备侧手工恢复：policy0/2/5/7 的 min 回到各自 cpuinfo_min_freq。
+
+**教训（写进代码注释）**
+网络模块绝不写 CPU 频率节点。即使原代码已有类似逻辑，
+也不应在「去硬编码」重构中扩大其作用范围。
+
+**修复版 dex**
+`3330428` 字节 / 1393 类 / `171f00f4a6d901f94fec44de19030037`（四副本一致）
+
+### 2026-12-03 功能验证结果（重启后 pid 12805）
+
+已在真机验证通过：
+1. **动态推导生效**：
+   `rmem_max/wmem_max=64MB`（=MemTotal/32）、`somaxconn=30000`、
+   `rps_sock_flow=32768`（=8核×4096）、`tcp_notsent_lowat=524288`、`udp_*=524288`
+2. **网络降温档**：18 项全部 =0
+3. **RPS 铺满**：wlan0/wlan2/rmnet_data0 所有 rx 队列 = ff
+4. **拥塞控制**：cubic（系统只支持 reno/cubic，正确未选 bbr）
+5. **htb 自动抬速**：构造 10Mbit → **5 秒内**抬到 10Gbit，qdisc 拓扑保留
+6. **降温档自愈**：设 wlan=3/modem=200/nr=8/pa=6 → 12 秒后全部归零
+7. **CPU 未被触碰**：soft_limit_enable=1，governor=uag 保持原状

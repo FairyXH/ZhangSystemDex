@@ -30,6 +30,10 @@
 
 ---
 
+模块母版：这是模块的安装包文件，不得包含运行后才产生的文件，所有更新都要更新到母版里面，需要测试时先同步到已安装目录再在已安装目录执行测试。
+
+自主测试完
+
 基于 Magisk 的 Root 系统管理模块。核心长期运行逻辑已由 Shell 迁移为 **Kotlin Dex Daemon**，
 通过 `app_process` 以 root 身份运行，无需 Activity / Application 生命周期，单一 `Main.dex`。
 
@@ -260,6 +264,7 @@ app_process -Djava.class.path=$MODDIR/Main.dex /system/bin --nice-name=zt \
 | `ConfigGenModule` | `hma_config_enable` | 600s | HMA 配置生成（含扫描）、target 列表、DoNotTryAccessibility XML |
 | `LSPosedScannerModule` | 随 `hma_config_enable` | - | LSPosed 配置/数据库读取模块列表（含启用状态与 scope），按已安装应用过滤，签名缓存增量 |
 | `NetworkModule` | `network_ipv6_disable_enable` | - | 禁用 IPv6 |
+| `NetworkThermalGuardModule` | `net_thermal_guard_enable` | 3s | 网络满速守护：持续清除 18 个 modem/PA/WLAN 降温档并抬升热点 htb 限速；**绝不触碰 CPU 节点** |
 | `SkipMountGuardModule` | `skip_mount_guard_enable` | 10s | 模块目录防护：自动删除模块目录下的 `skip_mount` 等残留文件（防 Magisk 跳过 system/ 挂载），**不受省电模式影响** |
 | `PerformanceModule` | `max_cpu_enable` | 被调用 | CPU/GPU 满频率 |
 | `ThermalModule` | `thermal_mask_enable` | 被调用 | 温控配置遮蔽 |
@@ -349,14 +354,10 @@ daemon 内置 `HttpBackend`，监听 `http://127.0.0.1:26437`，为 WebUI 与脚
 
 ## 7.7 内置应用守护与 OOM 保护
 
-- **内置应用**（随模块挂载为系统应用，如 Shizuku/GKD/通知滤盒/Operit 等）
-  **无条件参与**保活、Doze 白名单、多任务锁与无障碍/通知保活，
-  **不受用户配置影响，也不存在关闭入口**（开关已于 2026-11-30 移除）。
-  内置名单唯一真源为 `core/BuiltinPackages.kt`；内置包还会被从 hmspush / tricky_store 配置中**排除并主动移除**。
-  在 WebUI「内置应用」页仅可勾选是否额外参与 **OOM 保护**；
+- **内置应用**（随模块挂载为系统应用，如 Shizuku/GKD/通知滤盒/Operit 等）默认保活、不听从开关，
+  可在 WebUI「内置应用」页**逐应用**关闭守护、或勾选 OOM 保护；
   **含无障碍服务或通知使用权组件的应用强制 OOM**（不可关）。
-  配置：`builtin_guard.conf`（`pkg=oom`；旧格式 `pkg=guard,oom` 仍可读，guard 列忽略）、
-  `builtin_forced.conf`（异步探测缓存）。
+  配置：`builtin_guard.conf`（`pkg=guard,oom`）、`builtin_forced.conf`（异步探测缓存）。
 - **OOM 保护**（`OomProtectModule`，周期 5s）：把生效名单内应用的 `oom_score_adj` 设为 **≈ -500**
   （主 -500 / 子 -450），并在每次 tick **实地读回**——被系统 AMS 覆盖后会 ≤5s 自动纠回。
   **绝不触碰 `system_server`/`init`/`zygote*` 等系统核心进程**。

@@ -3150,3 +3150,60 @@ comm 由内核截断到 15 字符且 app_process 不改写；cmdline 才是 --ni
 
 **当前 dexguard.sh**：`756380f19797f019dc20dc824afc571f`（8233 字节 / 261 行）
 **安装包**：527370390 字节 / 113 文件 / SHA256 全通过
+
+### 2026-12-03 真机验收通过（刷入 527370390 包后）
+
+**环境**：uptime 110s，daemon pid 4817，guard pid 5253（均由 init 域开机拉起）
+
+#### 1. 进程数量正确（本次修复的核心目标）
+```
+daemon 进程数 = 1     (pid 4817)
+guard  进程数 = 1     (pid 5253)
+```
+对比修复前：5 个 daemon 进程堆积（4905/5670/8596/14668/24179）。
+**comm 判定 bug 已彻底消除。**
+
+#### 2. 守护未误触发
+`dexguard.log` 自 16:00:39 启动至验收时（16:05），只有启动一行，
+无任何「守护触发」记录 → 正确识别 daemon 存活。
+
+#### 3. 真实崩溃自动恢复（关键验收）
+```
+16:05:02  kill -9 4817       → 进程数 0
+16:05:04  !! 守护触发：进程已消失（原 pid=4817）
+          --- daemon.log 尾部 ---     ← 取证正常
+          | MemAvailable: 2314148 kB  ← 取证正常
+16:05:06  ++ 已拉起 daemon pid=9600（等待 500ms）
+16:05:15  进程数 1，API 恢复：pid=9600 / uptimeMs=10603
+```
+**检测→取证→拉起 全过程 13 秒，全自动。**
+
+#### 4. CPU 锁频修复保持有效
+```
+policy0 min=556800  max=1689600  ok
+policy2 min=614400  max=1824000  ok
+policy5 min=499200  max=1824000  ok
+policy7 min=672000  max=1478400  ok
+```
+四个 policy 全部 min != max，无锁频。
+
+#### 5. NetTurbo 推导值正常
+```
+rmem_max / wmem_max   = 67108864 (64MB = MemTotal/32)
+somaxconn / backlog   = 30000
+rps_sock_flow_entries = 32768 (8核 x 4096)
+```
+
+#### 6. 网络降温档全部 =0（18 项）
+
+#### 7. htb 抬速有效
+```
+构造 rate 10Mbit → 8 秒后 rate 10Gbit
+```
+热点 5765MHz / UP,LOWER_UP。
+
+#### 8. 稳定性
+30 秒内（跨 6 个轮询周期）guard 持续 alive，daemon 恒为 1 个且 pid 未变，
+日志无新增触发。
+
+**结论：可交付。** DexGuard 守护与全部网络优化均已真机验证。

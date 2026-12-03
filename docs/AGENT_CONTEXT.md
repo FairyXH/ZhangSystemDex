@@ -3032,3 +3032,72 @@ CPU 既不能降频也不能升频，反而加剧发热。
 5. **htb 自动抬速**：构造 10Mbit → **5 秒内**抬到 10Gbit，qdisc 拓扑保留
 6. **降温档自愈**：设 wlan=3/modem=200/nr=8/pa=6 → 12 秒后全部归零
 7. **CPU 未被触碰**：soft_limit_enable=1，governor=uag 保持原状
+
+### 2026-12-03 ART 崩溃链修复（提交 5bdb18f）
+
+**取证：两次 daemon 死亡都不是业务 bug，而是 ART 二次故障**
+
+tombstone_08（14:28，pid 4966，AccessibilityKe 线程）
+```
+art::ThrowNoSuchMethodError
+  -> Thread::ThrowNewWrappedException
+    -> StackVisitor::GetDexPc  SIGSEGV
+```
+tombstone_09（14:40，pid 12805，SystemTuningMod 线程）
+```
+SystemTuning.onStart -> heavyTick -> MiuiTuning.applyAll
+  -> rewriteDatabases -> SqliteUtils -> ShellExecutor.throttle
+artThrowNullPointerExceptionFromSignal
+  -> Runtime::Abort -> StackDumpVisitor -> Class::GetSourceFile  SIGSEGV
+```
+
+**根因**：ART 在「抛异常 / 打印异常栈」这两条路径上会崩。
+一次普通业务异常 → 打印栈 → ART 崩 → 整个 daemon 被杀。
+
+**修复两处**
+1. `ShellExecutor.throttle()`：`Thread.sleep` 被中断后原代码调
+   `Thread.currentThread().interrupt()`，字节码偏移正是 tombstone 里的
+   `throttle+110`。两处（throttle 与 exec 的 catch）全部去掉该调用。
+   中断标志本身已置位，无需重复设置。
+2. `Logger.log()`：不再 `t.printStackTrace()`，只记录异常类名 + message(≤300字)。
+   彻底避开 ART 的栈遍历路径，同时仍能定位问题。
+
+### 2026-12-03 新增 DexGuard 进程守护（母版 dexguard.sh，258 行）
+
+由 `service.sh` 末尾以 `setsid` 拉起，自己无限循环盯 daemon。
+
+**覆盖场景**：崩溃 / 被 LMK 杀 / 被 kill -9 / pid 复用 / pid 文件丢失或篡改 /
+app_process 启动后立刻退出 —— 全部统一处理。
+
+**核心设计**
+- 轮询 5s；纯 procfs/ps 检查，单次 < 0.1s
+- 判定用**严格三重匹配**：`comm == zhangsystemdex` 且 cmdline 含
+  `--nice-name=zhangsystemdex` 且含 Main 类名
+  → 早期版本用「cmdline 含 zhangsystemdex」会误判任何提到该词的 shell，已修
+- `find_dex_pid` 用 `ps -A -o PID,NAME` 一次取全：
+  逐 `/proc/<pid>/comm` 扫 977 进程实测 **13.38s / 5.4s CPU**，
+  换 ps 只要 **0.06s**，差 200 倍
+- 启动后轮询等待（最多 10s，每 500ms 检一次），进程一消失立即判失败，
+  不用固定 sleep 2（daemon 要加载 94 项配置 + 起 30+ 线程）
+- 指数退避 5→10→20→…→120s；连续失败 8 次进 5 分钟冷却（dex 损坏场景）
+- 崩溃取证：daemon.log 尾部 12 行 + 3 分钟内新 tombstone（含 signal 行）
+  + 当时 MemAvailable（判断是否 LMK）
+- 日志 `dexguard.log` 超 512KB 自动轮转
+- 重入保护：guard.pid + cmdline 双重校验
+
+**已验证**（ksu 域实测，daemon 本就无法启动，正好验证失败路径）
+```
+=== dexguard 启动 pid=16097 ===
+!! 守护触发：无 pid 文件且找不到 dex 进程
+   --- daemon.log 尾部 ---  (正确抓取)
+   | MemAvailable: 2508564 kB  (正确抓取)
+!! 启动后进程未存活 pid=16251（等待 1000ms 后判定）
+!! 连续启动失败 1 次，退避 5s
+```
+成功路径需在 init 域（开机）验证。
+
+**母版完整性**：新增 dexguard.sh 1 个文件，共 113 个；
+已删除误产生的 service.sh.bak_dexguard，权限统一 770。
+
+**当前 dex**
+`3330516` 字节 / 1393 类 / `cd948cb07202334e408478edacc85d33`（四副本一致）

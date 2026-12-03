@@ -89,6 +89,10 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
         if (!hostapdConfigured && interfaces.any { isHotspot(it) }) {
             hostapdConfigured = tuneHostapd()
         }
+        // 每轮校正 RPS/XPS：系统/驱动会在运行中把部分队列的 rps_cpus 清空，
+        // 只靠接口签名变化触发会遗漏。纯 sysfs 写，无子进程。
+        applyQueueAffinity(interfaces)
+
         // 网络降温档清零：纯 sysfs 读写，无子进程
         clampCooling(resolveCoolingDevices())
 
@@ -202,7 +206,9 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
     }
 
     private fun tuneInterfaces(interfaces: List<File>, cpus: List<Int>) {
-        val mask = cpuMask(cpus)
+        // 激进策略：RPS/XPS 铺满在线 CPU，而不是只取大小核子集。
+        // 热点下行是单流为主，全核可让软中断与协议栈并发处理。
+        val mask = fullCpuMask()
         for (iface in interfaces) {
             val queues = File(iface, "queues").listFiles().orEmpty()
             for (queue in queues) {
@@ -462,6 +468,27 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
         file.outputStream().use { it.write(value.toByteArray(Charsets.UTF_8)) }
         read(file) == value
     }.getOrDefault(false)
+
+    /** 校正所有队列的 RPS/XPS 亲和与 flow 计数；值不对才写。 */
+    private fun applyQueueAffinity(interfaces: List<File>) {
+        val mask = fullCpuMask()
+        for (iface in interfaces) {
+            for (queue in File(iface, "queues").listFiles().orEmpty()) {
+                writeIfChanged(File(queue, "rps_cpus"), mask)
+                if (!iface.name.contains("ipa")) writeIfChanged(File(queue, "xps_cpus"), mask)
+                writeIfChanged(File(queue, "rps_flow_cnt"), "4096")
+            }
+        }
+    }
+
+    /** 在线 CPU 的全位图掩码（如 8 核 -> "ff"）。 */
+    private fun fullCpuMask(): String {
+        val cpus = File("/sys/devices/system/cpu")
+            .listFiles { f -> f.isDirectory && Regex("^cpu\\d+$").matches(f.name) }
+            ?.mapNotNull { it.name.removePrefix("cpu").toIntOrNull() }
+            ?.sorted().orEmpty()
+        return cpuMask(cpus.ifEmpty { listOf(0) })
+    }
 
     private fun cpuMask(cpus: List<Int>): String {
         val words = IntArray((cpus.maxOrNull() ?: 0) / 32 + 1)

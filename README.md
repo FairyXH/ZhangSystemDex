@@ -264,8 +264,7 @@ app_process -Djava.class.path=$MODDIR/Main.dex /system/bin --nice-name=zt \
 | `ConfigGenModule` | `hma_config_enable` | 600s | HMA 配置生成（含扫描）、target 列表、DoNotTryAccessibility XML |
 | `LSPosedScannerModule` | 随 `hma_config_enable` | - | LSPosed 配置/数据库读取模块列表（含启用状态与 scope），按已安装应用过滤，签名缓存增量 |
 | `NetworkModule` | `network_ipv6_disable_enable` | - | 禁用 IPv6 |
-| `NetworkThermalGuardModule` | `net_thermal_guard_enable` | 3s | 网络满速守护：持续清除 18 个 modem/PA/WLAN 降温档并抬升热点 htb 限速；**绝不触碰 CPU 节点** |
-| `SkipMountGuardModule` | `skip_mount_guard_enable` | 10s | 模块目录防护：自动删除模块目录下的 `skip_mount` 等残留文件（防 Magisk 跳过 system/ 挂载），**不受省电模式影响** |
+| `NetTurboModule` | `net_turbo_enable` | 10s | 网络调优 + **网络满速守护**：队列/缓冲/中断亲和、RPS/XPS 铺满全核；持续清除 18 个 modem/PA/WLAN 降温档并抬升热点 htb 限速。**绝不触碰 CPU 节点** |
 | `PerformanceModule` | `max_cpu_enable` | 被调用 | CPU/GPU 满频率 |
 | `ThermalModule` | `thermal_mask_enable` | 被调用 | 温控配置遮蔽 |
 | `MiuiTuningModule` | `miui_tuning_enable` | 被调用 | joyose/powerkeeper 调优 |
@@ -403,7 +402,6 @@ daemon 内置 `HttpBackend`，监听 `http://127.0.0.1:26437`，为 WebUI 与脚
   每次移动/删除都输出 WARN 日志，请勿在未确认目录归属时开启。
 - **保留工具依赖**：`设置CPU最高频率.sh` 依赖已迁移删除的 `maxcpu.sh`，现已失效；
   其余保留脚本依赖 `aapt`/`shfmt`，请勿删除。
-- **模块目录残留 `skip_mount` 防护**：`skip_mount_guard_enable`（默认 true）每 10s 检查模块目录，发现 `skip_mount` 等残留文件立即删除。该文件是 Magisk 安装模板残留，存在时 Magisk 跳过本模块 system/ 挂载（内置系统应用不出现）；安装脚本已移除 SKIPMOUNT 创建逻辑，若此前已残留，删除后**需重启设备**恢复挂载。监听文件列表见 `SkipMountGuardModule.WATCH_FILES`（易维护，按行添加文件名）。
 - **配置不覆盖**：`/data/adb/Zhang/` 下已有配置不会被 Dex 覆盖；删除后重启才会按新默认生成。
 - **卸载**：`uninstall.sh` 会停止 daemon 并删除 `/data/adb/Zhang`。
 

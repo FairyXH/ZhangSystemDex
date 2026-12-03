@@ -2914,3 +2914,32 @@ sdr0_lte_dsc / sdr0_nr_dsc`
 ```
 
 当前 dex：`3323888` 字节 / 1390 类 / `6642d56e1ca94546c382393c68dfe6fd`（四副本一致）
+
+### 2026-12-03 定稿：并入 NetTurbo（提交 0f52583 + 后续）
+
+用户定调：**不另起模块，并入原有网络优化，默认开启，可靠激进**。
+
+**架构变更**
+- `NetworkThermalGuardModule` 已删除（`git rm`），能力并入 `NetTurboModule`
+- 开关统一为 `net_turbo_enable`（默认 true），`net_thermal_guard_enable` 已从源码与设备 conf 中移除
+- NetTurbo 周期 30s → **10s**，网络降温档与热点限速每轮检查
+- 类数 1390 → 1388（删掉独立模块）
+
+**激进优化（本轮新增）**
+1. RPS/XPS 改为铺满**所有在线 CPU**（`ff`），而非只取大小核子集（原为 `3f`）
+2. 新增 `applyQueueAffinity()`：每轮 tick 都校正，不再只依赖「接口签名变化」触发
+   —— 实测原状：`rx-0 rps=3f, rx-1~4 rps=00`（4/5 队列完全没配）
+   校正后：全部 `ff`，`rps_flow_cnt=4096`
+3. 保留 `rps_sock_flow_entries=32768`
+
+**已确认的环境事实**
+- 内核**无 bbr**，`tcp_available_congestion_control = reno cubic`
+  → NetTurbo 里「优先 bbr」分支是死代码，实际落 cubic（移动网络下的正确选择，无需改）
+- `wlan2` 有 5 个 rx + 17 个 tx 队列
+
+**当前 dex**
+`3321036` 字节 / 1388 类 / `e43078022de4c6daa58db9807f2be733`（四副本一致）
+
+**仍未验证**
+- daemon 内置运行态：ksu 域 `app_process` 无法启动（已试 `BOOTCLASSPATH` 补齐 + `nsenter -t 1 -m`，均静默退出）
+- 需重启由 init 域 service.sh 拉起后才能观测真实线程行为

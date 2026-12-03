@@ -381,9 +381,16 @@ input[type="number"]{ -moz-appearance:textfield; }
   min-width:0;
 }
 
-/* ---------------- 页面 ---------------- */
+/* ---------------- 页面（一级 Tab） ---------------- */
 .pane{ display:none; }
 .pane.is-active{ display:block; }
+
+/* ---------------- 子面板（设置页二级） ----------------
+ * 必须与 .pane 分开保证：一级切换不重排二级，二级切换不重排一级。
+ * 历史 bug：漏了这条，6 个 subpane 同时堆旕，胶囊只有高亮没有切换。
+ */
+.subpane{ display:none; }
+.subpane.is-active{ display:block; min-width:0; }
 
 /* ---------------- 底部标签栏（< 1024 显示） ---------------- */
 .tabbar{
@@ -976,6 +983,21 @@ input[type="number"]{ -moz-appearance:textfield; }
   text-overflow:ellipsis;
   white-space:nowrap;
 }
+.c-section__foot{
+  padding:var(--sp-2) var(--sp-1) 0;
+  color:var(--t-tertiary);
+  font-size:var(--fs-xs);
+  line-height:var(--lh-base);
+  min-width:0;
+}
+.c-section__foot b{ color:var(--t-secondary); font-weight:var(--fw-semi); }
+.c-section__foot code{
+  font-family:var(--f-mono);
+  font-size:var(--fs-2xs);
+  padding:1px 4px;
+  border-radius:var(--r-xs);
+  background:var(--s-inset);
+}
 .c-section__meta{
   margin-left:auto;
   font-size:var(--fs-xs);
@@ -1058,6 +1080,17 @@ input[type="number"]{ -moz-appearance:textfield; }
   min-width:0;
 }
 .c-cell--danger .c-cell__title{ color:var(--c-warn); }
+
+/* 未保存改动：标题后加一个品牌色圆点（不改变行高，不抖动） */
+.c-cell.is-modified .c-cell__title::after{
+  content:"";
+  display:inline-block;
+  width:6px; height:6px;
+  margin-inline-start:6px;
+  border-radius:50%;
+  background:var(--c-brand);
+  vertical-align:middle;
+}
 .c-cell--stack{ align-items:flex-start; }
 
 /* 数值输入行：输入框固定宽度，绝不挤压标题 */

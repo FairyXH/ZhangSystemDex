@@ -170,3 +170,56 @@
 | 弹窗 ESC/遮罩关闭时回调未清理 | 引入 `onOverlayDismiss` |
 | Toast 用 `className=` 整体覆盖会丢基类 | 改 `classList` 原子增删 |
 | `setStatus` 无条件显示 | 改 `hidden` + 语义 variant |
+
+## 6. 缺陷复盘：设置二级面板不切换（2026-12-03）
+
+**现象**：设置页 6 个子面板全部堆在一起，顶部胶囊点击只有高亮变化，内容不变。
+
+**根因**：重写 CSS 时只保留了 `.pane` 的显示/隐藏规则，**漏了 `.subpane`**：
+
+```css
+.pane{ display:none; }            /* 有 */
+.pane.is-active{ display:block; }  /* 有 */
+/* .subpane 的对应两条：缺失 → 所有子面板恒为 display:block */
+```
+
+`switchSettingsSub()` 一直在正确地给面板增删 `is-active`，但因为没有任何
+`display:none` 的基准规则，增删类名对可见性毫无影响。
+
+**修复**：
+
+```css
+.subpane{ display:none; }
+.subpane.is-active{ display:block; min-width:0; }
+```
+
+**同时发现并补齐的同类漏写**：
+
+| 缺失规则 | 影响 |
+|---|---|
+| `.c-cell.is-modified` | 未保存改动标记不显示（改完配置看不出哪些脏了） |
+| `.c-section__foot` | 说明文字完全没有样式，退化成正文 |
+
+**新增回归防线**：`contract_audit.py`
+
+审计四件事，全部为自动断言：
+1. JS 里 `classList.add/remove/toggle` 用到的每个类，CSS 中必须有定义
+2. 关键「状态对」必须成对存在（`.pane`/`.subpane`/`.c-modal`/`.c-drawer`/
+   `.c-toast`/`.c-scrim`/`.topbar`/`.c-btn`/`.live-dot`/`.c-cell`）
+3. 带有 `display:none` 的容器必须有对应的可见态规则
+4. 设置页 6 个面板的 `id`、`data-sub`、`aria-controls` 必须一一对应，
+   且初始恰好 1 个 `is-active`
+
+**设备端实测证据**（390×844，逐个子面板触发）：
+
+```
+触发        激活       可见子面板数
+ guard     guard     1
+ oom       oom       1
+ notify    notify    1
+ tuning    tuning    1
+ general   general   1
+ hmspush   hmspush   1
+```
+
+每个子面板触发后，`visibleSubCount` 恒为 1，激活项与被点项完全一致。

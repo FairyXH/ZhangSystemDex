@@ -206,10 +206,7 @@ class ConfigManager(private val modDir: String) {
             missing.add("hma_config_enable=true\t# HideMyAppList 模板列表自动写入（含 Xposed 模块扫描）")
         }
         if (switches["net_turbo_enable"] == null) {
-            missing.add("net_turbo_enable=true\t# Net Turbo Pro 网络调优（Dex 内置，低进程创建模式）")
-        }
-        if (switches["net_thermal_guard_enable"] == null) {
-            missing.add("net_thermal_guard_enable=true\t# 网络满速守护：清除网络降温档与热点 htb 限速（不碰 CPU）")
+            missing.add("net_turbo_enable=true\t# Net Turbo Pro 网络调优 + 网络满速守护（Dex 内置，低进程创建模式）")
         }
         if (switches["bt_offload_guard_enable"] == null) {
             missing.add("bt_offload_guard_enable=true\t# Dex 蓝牙 offload 守护（替代旧 bt_offload_fix.sh）")
@@ -557,7 +554,6 @@ class ConfigManager(private val modDir: String) {
             "doze_enable",
             "hma_config_enable",
             "net_turbo_enable",
-            "net_thermal_guard_enable",
             "bt_offload_guard_enable",
             "game_pause_enable",
             "accessibility_guard_enable",
@@ -639,8 +635,7 @@ class ConfigManager(private val modDir: String) {
             "target_list_enable" to "tricky_store/hmspush 目标列表增量更新",
             "dnt_accessibility_enable" to "DoNotTryAccessibility 规则 XML 生成",
             "network_ipv6_disable_enable" to "禁用 IPv6",
-            "net_turbo_enable" to "Net Turbo Pro 网络调优：移动数据/Wi-Fi/热点队列、缓冲与中断亲和（低进程创建模式）",
-            "net_thermal_guard_enable" to "网络满速守护：持续清除 modem/PA/WLAN 降温档与热点 htb 限速；绝不触碰 CPU 节点",
+            "net_turbo_enable" to "Net Turbo Pro 网络调优 + 网络满速守护：队列/缓冲/中断亲和，并持续清除 modem/PA/WLAN 降温档与热点 htb 限速（不碰 CPU）",
             "only_base_enable" to "Doze 白名单使用内置规则（false=读取 doze.conf）",
             "read_game_list_enable" to "自动读取 MIUI/欧加游戏列表",
             // "skip_mount_guard_enable" 已于 2026-11-28 删除（模块自挂载，skip_mount 受保护）

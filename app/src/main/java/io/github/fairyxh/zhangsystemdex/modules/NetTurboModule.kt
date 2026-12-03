@@ -13,8 +13,20 @@ import io.github.fairyxh.zhangsystemdex.core.ProcessUtils
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-/** Net Turbo's useful kernel settings without its fork-heavy shell watcher. */
-class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 30_000L, pauseAware = false) {
+/**
+ * 网络调优 + 网络满速守护（合并自 NetworkThermalGuardModule）。
+ *
+ * 调优部分：内核网络参数、队列、中断亲和、msm_performance 优先级、hostapd 配置。
+ *
+ * 满速守护部分（只碰网络，绝不触碰 CPU/GPU/DDR 节点）：
+ * 1) thermal cooling_device：ColorOS 温控表在 tempGear>=10 时下发 modem="4"
+ *    与 disWifiHotSpot="2~4"，落点就是这些 modem/PA/WLAN 的 cur_state。
+ *    持续清零即可保持网络射频不受温控降档。
+ * 2) tether egress qdisc：热点下行接口的 htb 根类被限到 10Mbit 时
+ *    （实测 1.15MB/s，抬升后 10.7MB/s），用 class change 抬到 10Gbit。
+ *    刻意不删 qdisc 拓扑，保留 netd 接管能力；onStop 只还原速率。
+ */
+class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = false) {
     override val name = "NetTurbo"
     private val originalFiles = LinkedHashMap<String, String>()
     private val ownedFiles = HashMap<String, String>()
@@ -28,13 +40,38 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 30_000L, pauseAware = fa
     private var hostapdConfigured = false
     private val qdiscOriginal = HashMap<String, String>()
 
+    /** 网络侧降温装置白名单：显式枚举，杜绝模糊匹配误伤 CPU。 */
+    private val coolingWhitelist = setOf(
+        "wlan", "modem_bcl", "modem_bw_backoff",
+        "modem_lte_dsc", "modem_lte_sub1_dsc", "modem_nr_dsc",
+        "modem_nr_scg_dsc", "modem_nr_scg_sub1_dsc", "modem_nr_sub1_dsc",
+        "modem_vdd", "pa_lte_sdr0_dsc", "pa_lte_sdr0_sub1_dsc",
+        "pa_nr_sdr0_dsc", "pa_nr_sdr0_scg_dsc", "pa_nr_sdr0_scg_sub1_dsc",
+        "pa_nr_sdr0_sub1_dsc", "sdr0_lte_dsc", "sdr0_nr_dsc",
+    )
+
+    /** 低于该速率的 htb 根类视为异常限速。 */
+    private val lowRateThresholdKbit = 100_000L
+
+    /** iface -> 原始根类速率文本，用于 onStop 还原。 */
+    private val originalRate = HashMap<String, String>()
+    private val clearedOnce = HashSet<String>()
+    private var lastTcCheck = 0L
+    private var lastTetherSet: List<String> = emptyList()
+
     override fun onStart() {
         applyProperties()
         syncTcpBuffersFromDevice()
         applySettings()
         refreshCore()
         lastRefresh = System.currentTimeMillis()
-        Logger.i(name, "Dex 网络调优已启动；30s 检查接口，180s 校验核心参数")
+        val devices = resolveCoolingDevices()
+        clampCooling(devices)
+        val ifaces = tetherInterfaces()
+        lastTetherSet = ifaces
+        lastTcCheck = System.currentTimeMillis()
+        clearTetherThrottle(ifaces)
+        Logger.i(name, "Dex 网络调优已启动；10s 检查接口与网络降温档，180s 校验核心参数；命中网络降温装置 ${devices.size} 个")
     }
 
     override fun tick() {
@@ -52,7 +89,18 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 30_000L, pauseAware = fa
         if (!hostapdConfigured && interfaces.any { isHotspot(it) }) {
             hostapdConfigured = tuneHostapd()
         }
+        // 网络降温档清零：纯 sysfs 读写，无子进程
+        clampCooling(resolveCoolingDevices())
+
+        // 热点 htb 限速：需要 fork tc，接口集变化时立即检查
         val now = System.currentTimeMillis()
+        val ifaces = tetherInterfaces()
+        if (now - lastTcCheck >= 10_000L || ifaces != lastTetherSet) {
+            lastTcCheck = now
+            lastTetherSet = ifaces
+            clearTetherThrottle(ifaces)
+        }
+
         if (now - lastRefresh >= 180_000L) {
             refreshCore()
             tunePriorities()
@@ -87,6 +135,14 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 30_000L, pauseAware = fa
                 directCommand("/system/bin/tc", "qdisc", "replace", "dev", iface, "root", kind)
             }
         }
+        // 只把根类速率改回原值；绝不 qdisc replace，否则会重建 qdisc 并抹掉 netd 的类。
+        for ((iface, rate) in originalRate) {
+            if (File("/sys/class/net/$iface").exists()) {
+                directCommand("/system/bin/tc", "class", "change", "dev", iface,
+                    "parent", "1:", "classid", "1:1", "htb", "rate", rate, "ceil", rate)
+            }
+        }
+        originalRate.clear()
         Logger.i(name, "网络调优已停止，已尽力恢复本次改动")
     }
 
@@ -313,6 +369,100 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 30_000L, pauseAware = fa
         getProp(key) == value
     }.getOrDefault(false)
 
+    // ===== 网络满速守护 =====
+
+    /** 扫描 cooling_device，按 type 精确匹配白名单。 */
+    private fun resolveCoolingDevices(): List<Pair<String, File>> {
+        val root = File("/sys/class/thermal")
+        val dirs = root.listFiles { f -> f.isDirectory && f.name.startsWith("cooling_device") } ?: return emptyList()
+        val result = ArrayList<Pair<String, File>>()
+        for (dir in dirs) {
+            val type = read(File(dir, "type")) ?: continue
+            if (type !in coolingWhitelist) continue
+            result.add(type to File(dir, "cur_state"))
+        }
+        return result
+    }
+
+    /** 把网络降温档压回 0；已是 0 则不重复写。 */
+    private fun clampCooling(devices: List<Pair<String, File>>) {
+        for ((type, state) in devices) {
+            val current = read(state) ?: continue
+            if (current == "0") continue
+            if (writeSysfs(state, "0") && clearedOnce.add(type)) {
+                Logger.i(name, "已解除网络降温档: $type $current -> 0")
+            }
+        }
+    }
+
+    /** 只有 up/unknown 状态且名字像热点下行的接口才参与。 */
+    private fun tetherInterfaces(): List<String> {
+        val net = File("/sys/class/net")
+        val names = net.list()?.toList() ?: return emptyList()
+        return names.filter { name ->
+            (name.startsWith("wlan") || name.startsWith("ap_br_") ||
+                name.startsWith("softap") || name.startsWith("swlan")) && run {
+                val state = read(File(net, "$name/operstate"))
+                state == "up" || state == "unknown"
+            }
+        }
+    }
+
+    /**
+     * 清除热点下行接口上的异常 htb 限速。
+     * 抬速率而不删 qdisc，保留 netd 拓扑；记录原值供 onStop 还原。
+     */
+    private fun clearTetherThrottle(ifaces: List<String>) {
+        for (iface in ifaces) {
+            val qdiscLine = directCommand("/system/bin/tc", "qdisc", "show", "dev", iface).second
+                .lineSequence().firstOrNull().orEmpty()
+            if (!qdiscLine.contains("htb")) continue
+
+            val rateKbit = parseRootHtbRateKbit(
+                directCommand("/system/bin/tc", "class", "show", "dev", iface).second
+            ) ?: continue
+            if (rateKbit > lowRateThresholdKbit) continue
+
+            val raised = directCommand("/system/bin/tc", "class", "change", "dev", iface,
+                "parent", "1:", "classid", "1:1", "htb", "rate", RAISE_RATE, "ceil", RAISE_RATE)
+            if (originalRate.putIfAbsent(iface, formatRate(rateKbit)) == null) {
+                Logger.i(name, "检测到 $iface 被 htb 限速 ${rateKbit / 1000}Mbit，抬到 $RAISE_RATE（${if (raised.first) "ok" else raised.second.take(60)}）")
+            }
+
+            val verify = parseRootHtbRateKbit(
+                directCommand("/system/bin/tc", "class", "show", "dev", iface).second
+            )
+            if (verify != null && verify > lowRateThresholdKbit && clearedOnce.add("cleared:$iface")) {
+                Logger.i(name, "$iface 限速已抬升至 ${verify / 1000}Mbit")
+            }
+        }
+    }
+
+    /** 从 tc class show 输出里取第一个 htb 类的 rate（换算成 Kbit）。 */
+    private fun parseRootHtbRateKbit(output: String): Long? {
+        val line = output.lineSequence().firstOrNull { it.contains("htb") && it.contains("rate") } ?: return null
+        val match = Regex("rate\\s+(\\d+)([KMG]?)bit", RegexOption.IGNORE_CASE).find(line) ?: return null
+        val value = match.groupValues[1].toLongOrNull() ?: return null
+        return when (match.groupValues[2].uppercase()) {
+            "G" -> value * 1_000_000L
+            "M" -> value * 1_000L
+            else -> value
+        }
+    }
+
+    /** Kbit 数值还原成 tc 可接受的速率串。 */
+    private fun formatRate(kbit: Long): String = when {
+        kbit >= 1_000_000L && kbit % 1_000_000L == 0L -> "${kbit / 1_000_000L}Gbit"
+        kbit >= 1_000L && kbit % 1_000L == 0L -> "${kbit / 1_000L}Mbit"
+        else -> "${kbit}Kbit"
+    }
+
+    /** sysfs 写入并回读校验。 */
+    private fun writeSysfs(file: File, value: String): Boolean = runCatching {
+        file.outputStream().use { it.write(value.toByteArray(Charsets.UTF_8)) }
+        read(file) == value
+    }.getOrDefault(false)
+
     private fun cpuMask(cpus: List<Int>): String {
         val words = IntArray((cpus.maxOrNull() ?: 0) / 32 + 1)
         for (cpu in cpus) if (cpu >= 0) words[cpu / 32] = words[cpu / 32] or (1 shl (cpu % 32))
@@ -345,4 +495,9 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 30_000L, pauseAware = fa
             (process.exitValue() == 0) to result
         }
     }.getOrDefault(false to "")
+
+    private companion object {
+        /** 抬升后的根类速率：远高于无线实际上限。 */
+        const val RAISE_RATE = "10Gbit"
+    }
 }

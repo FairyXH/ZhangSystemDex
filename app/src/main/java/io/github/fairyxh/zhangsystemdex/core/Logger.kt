@@ -2,8 +2,6 @@ package io.github.fairyxh.zhangsystemdex.core
 
 import java.io.File
 import java.io.FileOutputStream
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -53,9 +51,12 @@ object Logger {
             append(timestamp())
             append(" [").append(level.tag).append("] [").append(module).append("] ").append(msg)
             if (t != null) {
-                val sw = StringWriter()
-                t.printStackTrace(PrintWriter(sw))
-                append('\n').append(sw)
+                // 不用 printStackTrace：真机 tombstone 显示 ART 在遍历异常栈时
+                // （StackVisitor::GetDexPc / Class::GetSourceFile）会 SIGSEGV，
+                // 把一次普通业务异常升级成整个 daemon 崩溃。
+                // 只记录类型与 message，足够定位且绝不会触发 ART 栈遍历。
+                append('\n').append("  ").append(t.javaClass.name)
+                t.message?.let { append(": ").append(it.take(300)) }
             }
         }
         synchronized(lock) {

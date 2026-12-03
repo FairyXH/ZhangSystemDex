@@ -139,10 +139,17 @@ object ShellExecutor {
             lastLaunchMs = if (wait > 0) next else now
         }
         if (wait > 0) {
+            // 只用 sleep，不在 catch 里调用 Thread.currentThread()。
+            // 真机 tombstone（2026-12-03 14:40）显示：
+            //   Thread.sleep 被中断后，catch 内 currentThread().interrupt()
+            //   在 ART 里触发 SEGV_MAPERR，进而 artThrowNullPointerExceptionFromSignal
+            //   → Runtime::Abort，整个 daemon 被杀。
+            // 中断标志本来就已经置位，无需再次设置；直接吞掉即可，
+            // 上层 exec() 会在下一次调用时自然重新评估。
             try {
                 Thread.sleep(wait)
             } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+                // 静默；不调用任何 Thread 实例方法。
             }
         }
     }
@@ -197,7 +204,8 @@ object ShellExecutor {
                 return -1 to ""
             }
         } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+            // 同 throttle()：中断时不再调用 Thread.currentThread()，
+            // 避免 ART 在异常路径上二次崩溃（见该处注释与 tombstone 证据）。
             return -1 to ""
         }
         try {

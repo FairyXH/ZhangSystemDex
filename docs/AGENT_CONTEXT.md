@@ -3101,3 +3101,52 @@ app_process 启动后立刻退出 —— 全部统一处理。
 
 **当前 dex**
 `3330516` 字节 / 1393 类 / `cd948cb07202334e408478edacc85d33`（四副本一致）
+
+### 2026-12-03 DexGuard 致命 bug 修复（真机发现）
+
+**症状**
+刷入后开机检查，发现 **5 个 zhangsystemdex 进程同时存在**：
+4905 / 5670 / 8596 / 14668 / 24179。
+真正工作的是 5670（监听 26437，API 正常），其余是重复拉起。
+
+**根因：判定用了 comm，而 app_process 的 comm 恒为 "main"**
+真机实测：
+```
+comm              = main                          <- 对所有 app_process 都一样
+cmdline(NUL分隔)  = zhangsystemdex | <大量空串>    <- --nice-name 只改这里
+exe               = /system/bin/app_process64
+```
+`--nice-name` **只改 cmdline[0]，不改 comm**。
+原代码 `[ "$_comm" = "$NICE_NAME" ]` 永远为假 → dex_alive() 恒 false
+→ 守护认为 daemon 一直在死 → 每轮都拉起 → 进程堆积。
+
+**修复：改用 exe + cmdline[0] 双条件**
+```sh
+_exe=$(readlink /proc/$pid/exe)
+case "$_exe" in */app_process*) ;; *) return 1 ;; esac
+_head=$(tr '\0' '\n' </proc/$pid/cmdline | head -n 1)
+[ "$_head" = "$NICE_NAME" ] || return 1
+```
+
+**验证**
+```
+dex_alive 5670 (真实 daemon): YES
+dex_alive $$   (当前 shell):  NO
+dex_alive 1    (init):        NO
+
+启动守护 20s（跨 4 个轮询周期）:
+  daemon 进程数: 1     <- 不再重复拉起
+  日志: 只有启动一行，无误判
+
+kill -9 5670 后:
+  !! 守护触发：进程已消失      <- 正确检测
+  --- daemon.log 尾部 ---      <- 正确取证
+  | MemAvailable: 2345304 kB
+  !! 启动后进程未存活 pid=4750  <- ksu 域 app_process 固有失败
+```
+
+**教训**：判断「进程是否是它」必须用不可伪造且唯一的特征。
+comm 由内核截断到 15 字符且 app_process 不改写；cmdline 才是 --nice-name 的落点。
+
+**当前 dexguard.sh**：`756380f19797f019dc20dc824afc571f`（8233 字节 / 261 行）
+**安装包**：527370390 字节 / 113 文件 / SHA256 全通过

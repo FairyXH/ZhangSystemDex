@@ -3,6 +3,7 @@ package io.github.fairyxh.zhangsystemdex.modules
 import io.github.fairyxh.zhangsystemdex.core.DexContext
 import io.github.fairyxh.zhangsystemdex.core.Logger
 import io.github.fairyxh.zhangsystemdex.core.ProcessUtils
+import io.github.fairyxh.zhangsystemdex.core.SystemCapabilities
 import java.io.File
 
 /**
@@ -51,11 +52,17 @@ class PerformanceModule(private val ctx: DexContext) {
                 ProcessUtils.writeFile(cpusFile.path, range)
             }
 
-            val gpuFreq = ProcessUtils.readFile("/sys/class/kgsl/kgsl-3d0/gpu_available_frequencies")
-            val maxGpu = gpuFreq?.trim()?.split(' ')?.firstOrNull()
-            if (!maxGpu.isNullOrEmpty()) {
-                ProcessUtils.writeFile("/sys/class/kgsl/kgsl-3d0/devfreq/max_freq", maxGpu)
-                ProcessUtils.writeFile("/sys/class/kgsl/kgsl-3d0/devfreq/min_freq", maxGpu)
+            // GPU 路径不写死：按平台探测（高通 kgsl-3dN / 其他平台可能没有）。
+            val gpuDir = SystemCapabilities.gpuDeviceDir()
+            if (gpuDir != null) {
+                val freqList = SystemCapabilities.readText(File(gpuDir, "gpu_available_frequencies").path)
+                    ?.split(' ')?.mapNotNull { it.trim().toLongOrNull() }?.sorted()
+                    .orEmpty()
+                val maxGpu = freqList.lastOrNull()
+                if (maxGpu != null) {
+                    ProcessUtils.writeFile(File(gpuDir, "devfreq/max_freq").path, maxGpu.toString())
+                    ProcessUtils.writeFile(File(gpuDir, "devfreq/min_freq").path, maxGpu.toString())
+                }
             }
             Logger.i("Performance", "已在 ${coreNames.size} 个核心上应用最大 CPU/GPU 频率")
         } catch (t: Throwable) {

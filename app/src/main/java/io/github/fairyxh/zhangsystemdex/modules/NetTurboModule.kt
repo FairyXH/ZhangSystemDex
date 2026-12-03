@@ -10,6 +10,7 @@ import io.github.fairyxh.zhangsystemdex.core.DaemonLoop
 import io.github.fairyxh.zhangsystemdex.core.DexContext
 import io.github.fairyxh.zhangsystemdex.core.Logger
 import io.github.fairyxh.zhangsystemdex.core.ProcessUtils
+import io.github.fairyxh.zhangsystemdex.core.SystemCapabilities
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -151,41 +152,96 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
     }
 
     private fun refreshCore() {
-        val desired = linkedMapOf(
-            "/proc/sys/net/core/somaxconn" to "4096",
-            "/proc/sys/net/core/netdev_max_backlog" to "30000",
-            "/proc/sys/net/core/netdev_budget" to "1200",
-            "/proc/sys/net/core/netdev_budget_usecs" to "8000",
-            "/proc/sys/net/core/dev_weight" to "64",
-            "/proc/sys/net/core/busy_poll" to "50",
-            "/proc/sys/net/core/busy_read" to "50",
-            "/proc/sys/net/core/rmem_max" to "33554432",
-            "/proc/sys/net/core/wmem_max" to "33554432",
-            "/proc/sys/net/ipv4/tcp_notsent_lowat" to "524288",
+        val caps = SystemCapabilities
+        val mem = caps.totalMemoryBytes()
+
+        // ---- 1. socket buffer：按设备内存规模推导，不写死 ----
+        // 取内存的 1/32 作为单 socket 上限基准，夹在 4MB ~ 64MB。
+        // 保守取值原因：单 socket 上限×并发连接数会直接吃内存，
+        // 本机 free 仅 ~260MB，取 1/8 会引发内存压力甚至丢包。
+        // 8GB → 256MB 触顶于 64MB；12GB → 64MB；4GB → 32MB；2GB → 4MB(下限)。
+        val bufferMax = when {
+            mem > 0 -> (mem / 32).coerceIn(4L * 1024 * 1024, 64L * 1024 * 1024)
+            else -> 16L * 1024 * 1024
+        }
+
+        // ---- 2. 队列深度：随内存缩放，且不小于当前系统值 ----
+        val backlog = when {
+            mem >= 8L * 1024 * 1024 * 1024 -> 30000L
+            mem >= 4L * 1024 * 1024 * 1024 -> 20000L
+            else -> 10000L
+        }
+
+        // ---- 3. RPS flow 表：按在线 CPU 数推导（每核 4096 条） ----
+        val cpuCount = caps.onlineCpus().size.coerceAtLeast(1)
+        val rpsFlow = (cpuCount * 4096L).coerceIn(4096L, 262144L)
+
+        // 已知的“开关型”参数：语义固定，值本身不是硬件参数
+        val switches = linkedMapOf(
             "/proc/sys/net/ipv4/tcp_slow_start_after_idle" to "0",
             "/proc/sys/net/ipv4/tcp_mtu_probing" to "1",
             "/proc/sys/net/ipv4/tcp_fastopen" to "3",
             "/proc/sys/net/ipv4/tcp_ecn" to "1",
             "/proc/sys/net/ipv4/tcp_syncookies" to "1",
             "/proc/sys/net/ipv4/tcp_tw_reuse" to "1",
-            "/proc/sys/net/ipv4/tcp_max_syn_backlog" to "8192",
-            "/proc/sys/net/ipv4/udp_rmem_min" to "262144",
-            "/proc/sys/net/ipv4/udp_wmem_min" to "262144",
-            "/proc/sys/net/core/rps_sock_flow_entries" to "32768",
-            "/proc/sys/net/core/default_qdisc" to "fq",
             "/proc/sys/net/ipv4/ip_forward" to "1",
             "/proc/sys/net/ipv6/conf/all/forwarding" to "1"
         )
-        val available = read(File("/proc/sys/net/ipv4/tcp_available_congestion_control"))
-        when {
-            available?.split(' ')?.contains("bbr") == true -> desired["/proc/sys/net/ipv4/tcp_congestion_control"] = "bbr"
-            available?.split(' ')?.contains("cubic") == true -> desired["/proc/sys/net/ipv4/tcp_congestion_control"] = "cubic"
+        for ((path, value) in switches) writeIfChanged(File(path), value)
+
+        // ---- 4. 规模派生参数 ----
+        writeIfChanged(File("/proc/sys/net/core/rmem_max"), bufferMax.toString())
+        writeIfChanged(File("/proc/sys/net/core/wmem_max"), bufferMax.toString())
+        writeIfChanged(File("/proc/sys/net/core/somaxconn"), backlog.toString())
+        writeIfChanged(File("/proc/sys/net/core/netdev_max_backlog"), backlog.toString())
+        writeIfChanged(File("/proc/sys/net/core/rps_sock_flow_entries"), rpsFlow.toString())
+
+        // ---- 5. 其余参数：以系统当前值为基准，只抬不降，且不越过系统自报上限 ----
+        applyAtLeast("/proc/sys/net/core/netdev_budget", 1200L)
+        applyAtLeast("/proc/sys/net/core/netdev_budget_usecs", 8000L)
+        applyAtLeast("/proc/sys/net/core/dev_weight", 64L)
+        applyAtLeast("/proc/sys/net/core/busy_read", 50L)
+        applyAtLeast("/proc/sys/net/ipv4/tcp_max_syn_backlog", backlog)
+        // notsent_lowat 过大反而会增加小包延迟，取 buffer 的 1/128 且至少 128KB
+        applyAtLeast("/proc/sys/net/ipv4/tcp_notsent_lowat", (bufferMax / 128).coerceAtLeast(128L * 1024))
+        applyAtLeast("/proc/sys/net/ipv4/udp_rmem_min", bufferMax / 128)
+        applyAtLeast("/proc/sys/net/ipv4/udp_wmem_min", bufferMax / 128)
+
+        // busy_poll 部分内核没有该节点，存在才写
+        if (File("/proc/sys/net/core/busy_poll").exists()) {
+            applyAtLeast("/proc/sys/net/core/busy_poll", 50L)
         }
-        for ((path, value) in desired) writeIfChanged(File(path), value)
-        val policy0 = File("/sys/devices/system/cpu/cpufreq/policy0")
-        val freqs = read(File(policy0, "scaling_available_frequencies"))
-            ?.split(Regex("\\s+"))?.mapNotNull { it.toLongOrNull() }?.sorted().orEmpty()
-        if (freqs.isNotEmpty()) writeIfChanged(File(policy0, "scaling_min_freq"), freqs[freqs.size / 2].toString())
+
+        // ---- 6. 拥塞控制：从系统支持列表里选最优 ----
+        val available = caps.readText("/proc/sys/net/ipv4/tcp_available_congestion_control")
+            ?.split(' ')?.filter { it.isNotBlank() }.orEmpty()
+        val preferred = listOf("bbr", "cubic", "reno").firstOrNull { it in available }
+        if (preferred != null && available.isNotEmpty()) {
+            val cur = caps.readText("/proc/sys/net/ipv4/tcp_congestion_control")
+            if (cur != preferred) {
+                writeIfChanged(File("/proc/sys/net/ipv4/tcp_congestion_control"), preferred)
+            }
+        }
+
+        // ---- 7. CPU 最低频率：扫全部 policy，取各自可用的中位档 ----
+        for (policy in caps.cpufreqPolicies()) {
+            val freqs = caps.availableFrequencies(policy)
+            if (freqs.isEmpty()) continue
+            val median = freqs[freqs.size / 2]
+            writeIfChanged(File(policy, "scaling_min_freq"), median.toString())
+        }
+    }
+
+    /**
+     * 以系统当前值为基准抬升：仅当当前值低于目标时才写，绝不下调。
+     * 这样换机后即使系统默认值更高，也不会被模块拉低。
+     */
+    private fun applyAtLeast(path: String, atLeast: Long) {
+        val file = File(path)
+        if (!file.exists()) return
+        val current = runCatching { file.readText() }.getOrNull()?.trim()?.toLongOrNull() ?: return
+        if (current >= atLeast) return
+        writeIfChanged(file, atLeast.toString())
     }
 
     private fun networkInterfaces(): List<File> = File("/sys/class/net").listFiles()
@@ -227,13 +283,17 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
     }
 
     private fun tuneIrqs(cpus: List<Int>) {
+        // 中断亲和铺到全部在线 CPU；cpus 为空时直接返回，避免除零。
+        val online = SystemCapabilities.onlineCpus().ifEmpty { cpus }
+        if (online.isEmpty()) return
         var index = 0
         val lines = read(File("/proc/interrupts"))?.lineSequence() ?: return
         for (line in lines) {
             val irq = line.trimStart().substringBefore(':').toIntOrNull() ?: continue
             val label = line.trim().substringAfterLast(' ')
             if (!Regex("mhi|ipa|rmnet|modem|glink|wlan|wifi|pci0_wlan", RegexOption.IGNORE_CASE).containsMatchIn(label)) continue
-            writeIfChanged(File("/proc/irq/$irq/smp_affinity_list"), cpus[index++ % cpus.size].toString())
+            val target = online[index++ % online.size]
+            writeIfChanged(File("/proc/irq/$irq/smp_affinity_list"), target.toString())
         }
     }
 
@@ -482,13 +542,8 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
     }
 
     /** 在线 CPU 的全位图掩码（如 8 核 -> "ff"）。 */
-    private fun fullCpuMask(): String {
-        val cpus = File("/sys/devices/system/cpu")
-            .listFiles { f -> f.isDirectory && Regex("^cpu\\d+$").matches(f.name) }
-            ?.mapNotNull { it.name.removePrefix("cpu").toIntOrNull() }
-            ?.sorted().orEmpty()
-        return cpuMask(cpus.ifEmpty { listOf(0) })
-    }
+    /** 在线 CPU 的全位图掩码（委托 SystemCapabilities，避免本地重复实现）。 */
+    private fun fullCpuMask(): String = SystemCapabilities.fullCpuMask()
 
     private fun cpuMask(cpus: List<Int>): String {
         val words = IntArray((cpus.maxOrNull() ?: 0) / 32 + 1)

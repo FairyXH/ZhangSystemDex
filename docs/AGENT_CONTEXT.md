@@ -2889,3 +2889,28 @@ sdr0_lte_dsc / sdr0_nr_dsc`
 - 已验证：dex 可被 ART 正常解析（`dexdump` 全量 1390 类，新模块 4 个类含 Companion/Lambda 齐全）
 - 已验证：模块两项动作在 root 下手工执行有效，且 netd 30 秒内未重建 htb
 - **未验证：daemon 内置启动后模块实际线程行为** —— 需重启后复位验证
+
+### 2026-12-03 追加修正（提交 899a28e）
+
+代码复查发现并修掉两个问题，均已编译验证：
+
+1. **onStop 会破坏 netd 拓扑（危险）**
+   初版 `onStop` 用 `tc qdisc replace dev <if> root htb`，会重建整个 qdisc 并抹掉 netd 的类。
+   改为只 `class change` 把根类速率还原为记录的 `originalRate`。
+   已实际验证：`qdisc htb 1:` 拓扑在 change 前后不变，热点 `wlan2 UP/LOWER_UP` + `hostapd` 存活 + `SoftApInfo 5745MHz/80MHz/WiFi6` 完好。
+
+2. **tc 子进程过频**
+   初版 3s 轮询两路 tc，约 40 进程/分钟。改为：sysfs 仍 3s，tc 检查退避到 10s，
+   且仅在「热点接口集合变化」时强制立即检查。
+
+**实测验证（构造 10Mbit 场景后按模块逻辑处置）**
+```
+构造:  class htb 1:1 rate 10Mbit ceil 10Mbit
+执行:  tc class change ... rate 10Gbit ceil 10Gbit  -> exit 0
+结果:  class htb 1:1 rate 10Gbit ceil 10Gbit
+       qdisc htb 1: root  ← 拓扑保留
+解析:  10Gbit -> 10000000 Kbit (>100000 阈值判定正确)
+还原:  class change ... rate 10Mbit  -> 恢复成功
+```
+
+当前 dex：`3323888` 字节 / 1390 类 / `6642d56e1ca94546c382393c68dfe6fd`（四副本一致）

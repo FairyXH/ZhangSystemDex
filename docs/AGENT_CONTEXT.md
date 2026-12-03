@@ -2943,3 +2943,55 @@ sdr0_lte_dsc / sdr0_nr_dsc`
 **仍未验证**
 - daemon 内置运行态：ksu 域 `app_process` 无法启动（已试 `BOOTCLASSPATH` 补齐 + `nsenter -t 1 -m`，均静默退出）
 - 需重启由 init 域 service.sh 拉起后才能观测真实线程行为
+
+### 2026-12-03 去硬编码改造（提交 ddbf2a6）
+
+用户定调：**数字必须从当前系统支持的值动态读取，不得写死在代码里**，否则换机后直接不可用。
+
+**新增核心工具：`core/SystemCapabilities.kt`（119 行）**
+统一提供能力探测，全项目复用：
+- `totalMemoryBytes()` —— 读 /proc/meminfo
+- `onlineCpus()` —— 解析 /sys/devices/system/cpu/online（支持 "0-3,6-7"）
+- `cpuMask(list)` / `fullCpuMask()` —— 生成 cpumask 十六进制
+- `cpufreqPolicies()` —— 扫 policy* 目录（不假设 policy0 存在）
+- `availableFrequencies(policy)` / `cpuinfoMaxFreq` / `cpuinfoMinFreq`
+- `gpuDeviceDir()` —— 自动探测 kgsl-3dN，非高通平台返回 null
+- `scaleByMemory(fraction, floor, ceiling)` —— 按内存规模伸缩
+
+**NetTurbo.refreshCore() 重写**
+原 23 个硬编码值全部改为推导：
+
+| 参数 | 原（写死） | 现（推导） |
+|---|---|---|
+| rmem_max / wmem_max | 33554432 | MemTotal/32，夹 4~64MB |
+| somaxconn / netdev_max_backlog | 4096 / 30000 | 按内存分档 10000/20000/30000 |
+| rps_sock_flow_entries | 32768 | 在线CPU数 × 4096，夹 4096~262144 |
+| tcp_notsent_lowat | 524288 | bufferMax/128，至少 128KB |
+| udp_rmem_min / udp_wmem_min | 262144 | bufferMax/128 |
+| tcp_max_syn_backlog | 8192 | 与 backlog 同步 |
+| dev_weight / netdev_budget 等 | 固定 | `applyAtLeast()`：以当前值为基准，只升不降 |
+| policy0（写死） | 只处理 policy0 | 遍历全部 cpufreqPolicies() |
+| GPU kgsl-3d0（写死） | 固定路径 | `gpuDeviceDir()` 自动探测 |
+
+**关键设计：`applyAtLeast()`**
+不只判断「是否不同」，而是**仅当系统当前值低于目标才写**。
+换机后即使系统默认值更高，也不会被模块拉低 —— 这是去硬编码的真正安全点。
+
+**保守取舍**
+bufferMax 最初按内存 1/8 算，11GB 设备会得出 256MB，但本机 free 仅 ~260MB，
+会引发内存压力。改为 1/32 并硬性上限 64MB。实测推导值：
+```
+bufferMax=64MB  backlog=30000  rps=32768(=8核×4096)  notsent_lowat=512KB
+```
+与系统现值一致或更优，无危险值。
+
+**顺带修复**
+`tuneIrqs` 存在除零风险（cpus 为空时 `index % cpus.size`），已加空判断，
+并把中断亲和改为铺满全部在线 CPU。
+
+**当前 dex**
+`3330688` 字节 / 1393 类 / `62dd499e3ea7a4dea994af98150c73a9`（四副本一致）
+
+**未验证**
+重启 daemon 后 `app_process` 在 ksu 域静默退出（老问题），已尝试脚本重启失败。
+需重启设备由 init 域拉起后验证推导值实际写入。

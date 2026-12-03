@@ -2820,3 +2820,72 @@ app.conf = 462  targets，第三方安装 = 164
 - 稳定性：零崩溃、零熔断、dex 映射正确
 - D1 降级为「启动窗口瞬态 + 1.7s 基线」，仅剩可删的死命令优化
 - D2 降级为「新装包延迟排除」，正确性无风险
+
+---
+
+## 2026-12-03 新增：网络满速守护（NetworkThermalGuardModule）
+
+### 需求与边界（用户定调）
+- 目标：WiFi 热点与移动数据不被温控降速，随时满速。
+- **硬约束：CPU 一律不碰**。用户明确「CPU 产生的掉速可以接受，只动网络层」。
+- 必须是 root 层常驻守护，不是一次性命令。
+
+### 已核实的关键事实
+
+**1. 热点掉速的真因是 TC，不是热降频**
+```
+qdisc htb 1: dev wlan2 root
+tc class: rate 10Mbit ceil 10Mbit burst 1600b cburst 1600b  tokens 持续为负
+实测：原始 1.15 MB/s (9.7Mbit) → tc qdisc replace root fq 后 10.71 MB/s (89.9Mbit)
+```
+物理层全程健康（channel 149 / 80MHz / 780~866.7Mbit / -29dBm），排除射频降级。
+
+**2. ColorOS 温控表是 CPU 与网络共同的驱动源**
+路径：`/odm/etc/temperature_profile/sys_thermal_control_config.xml`
+- `tempGear=0~9`：`modem="0"` `disWifiHotSpot="0"`（网络不限）
+- `tempGear=10+`：`modem="4"` `disWifiHotSpot="2~4"`（开始压网络）
+- 同一张表里 `cpu="N"` 映射 `thermal_cpulevel` 的 level index
+→ 这就是「不能只改表」的原因：改表会连带 CPU。必须只拦网络字段的落点。
+
+**3. CPU 降频锁在 perf HAL，不在 scaling_max_freq**
+```
+直接写 scaling_max_freq：exit=0 但值不变（被压回）
+msm_performance/parameters/cpu_max_freq：写入生效，但 5 秒内被 thermal-engine-v2 反写
+网络侧 cooling_device/cur_state：写入后 18~30 秒稳定保持，无反扑
+```
+→ 这正是「只做网络守护可以用低频轮询」的依据（3s 足够）。
+
+**4. 网络降温装置共 18 个（白名单已写入源码）**
+`wlan / modem_bcl / modem_bw_backoff / modem_lte_dsc / modem_lte_sub1_dsc /
+modem_nr_dsc / modem_nr_scg_dsc / modem_nr_scg_sub1_dsc / modem_nr_sub1_dsc /
+modem_vdd / pa_lte_sdr0_dsc / pa_lte_sdr0_sub1_dsc / pa_nr_sdr0_dsc /
+pa_nr_sdr0_scg_dsc / pa_nr_sdr0_scg_sub1_dsc / pa_nr_sdr0_sub1_dsc /
+sdr0_lte_dsc / sdr0_nr_dsc`
+
+### 实现（`modules/NetworkThermalGuardModule.kt`，191 行，周期 3s）
+两个动作，都带 `clearedOnce` 去重，避免日志刷屏：
+
+1. `clampCooling()` —— 扫描 `/sys/class/thermal/cooling_device*`，**按 `type` 精确匹配白名单**
+   （不用通配符，从结构上杜绝误伤 CPU 的 `cpufreq-cpuN` / `cpu-clusterN`），`cur_state != 0` 时写回 0。
+
+2. `clearTetherThrottle()` —— 只对「名字像热点下行 + operstate up/unknown」的接口，
+   当根 qdisc 是 `htb` 且根类 `rate <= 100Mbit` 时，用
+   `tc class change dev <if> parent 1: classid 1:1 htb rate 10Gbit ceil 10Gbit`
+   **抬升速率而不是替换整个 qdisc** —— 保留 netd 的 htb 拓扑，避免破坏热点接管能力。
+   记录 `qdiscOriginal` 供 `onStop` 回滚。
+
+### 接入点（三处）
+- `Main.kt`：`ModuleEntry("net_thermal_guard", …)`，紧跟在 `net_turbo` 之后
+- `ConfigManager.kt`：`missing` 生成 + `SPECIAL_DEFAULT_TRUE` + 描述表（默认 true）
+- `/data/adb/Zhang/switches.conf`：已手动预置 `net_thermal_guard_enable=true`
+
+### 构建与已知环境限制
+- ARM64 proot 下 `assembleRelease` 仍不可用，走 `compileReleaseKotlin` + d8 直出（见 BUILD_NOTES.md）
+- 本次 dex：`3323096` 字节 / 1390 类 / `a24fa6c7ec913517b9c6c75d815472d1`，adler32 与 file_size 均 MATCH
+- **daemon 在 ksu 域无法启动**：`app_process` 静默退出（BOOTCLASSPATH 为空），
+  与历史结论一致。恢复只能靠重启，由 init 域执行 service.sh。
+
+### 验证状态
+- 已验证：dex 可被 ART 正常解析（`dexdump` 全量 1390 类，新模块 4 个类含 Companion/Lambda 齐全）
+- 已验证：模块两项动作在 root 下手工执行有效，且 netd 30 秒内未重建 htb
+- **未验证：daemon 内置启动后模块实际线程行为** —— 需重启后复位验证

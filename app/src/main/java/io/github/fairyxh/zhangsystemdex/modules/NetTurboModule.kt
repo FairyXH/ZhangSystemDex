@@ -9,6 +9,7 @@ import android.telephony.TelephonyManager
 import io.github.fairyxh.zhangsystemdex.core.DaemonLoop
 import io.github.fairyxh.zhangsystemdex.core.DexContext
 import io.github.fairyxh.zhangsystemdex.core.Logger
+import io.github.fairyxh.zhangsystemdex.core.SettingsLock
 import io.github.fairyxh.zhangsystemdex.core.ProcessUtils
 import io.github.fairyxh.zhangsystemdex.core.SystemCapabilities
 import java.io.File
@@ -97,6 +98,13 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
         // 网络降温档清零：纯 sysfs 读写，无子进程
         clampCooling(resolveCoolingDevices())
 
+        // 设置类周期回写锁定：ROM 会在热点启动/Doze 切换时把值改回默认，
+        // 只写一次等于没写。内部按 SettingsLock.intervalMs 节流，每轮调无妨。
+        runCatching {
+            val fixed = SettingsLock.tick()
+            if (fixed > 0) Logger.i(name, "设置回写锁定：修正 $fixed 项")
+        }
+
         // 热点 htb 限速：需要 fork tc，接口集变化时立即检查
         val now = System.currentTimeMillis()
         val ifaces = tetherInterfaces()
@@ -119,10 +127,10 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
             val file = File(path)
             if (read(file) == ownedFiles[path]) writeRaw(file, original)
         }
-        val resolver = ctx.androidContext?.contentResolver
-        if (resolver != null) for ((key, original) in originalSettings) {
-            if (Settings.Global.getString(resolver, key) == ownedSettings[key]) {
-                Settings.Global.putString(resolver, key, original)
+        // 取消登记并还原（SettingsLock 记着首次写入前的原值）
+        for (key in ownedSettings.keys) {
+            runCatching {
+                SettingsLock.release(SettingsLock.NS.GLOBAL, key, restore = true)
             }
         }
         for ((key, original) in originalProps) {
@@ -349,17 +357,32 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
         }
     }
 
+    /**
+     * 登记并写入全局设置。**不只写一次**：登记进 SettingsLock 后由 tick() 周期回写。
+     *
+     * 为什么不能直接 Settings.Global.putString：app_process 的 ContentResolver
+     * 访问 settings provider 会被拒（"Unable to find app for caller
+     * android.app.IApplicationThread$Stub$Proxy"），异常还会被 runCatching 吞掉。
+     * SettingsLock -> SettingsUtils 有 shell 回退 + 回读校验，才能真写进去。
+     *
+     * 这些值 ROM 会在热点启动/开机完成/Doze 切换时改回默认，所以必须持续锁定。
+     */
     private fun applySettings() {
-        val resolver = ctx.androidContext?.contentResolver ?: return
+        // 本模块要长期锁定的全局设置。
+        //
+        // 全部归 HIGH（10 秒回写）：这些项直接决定热点/网络的转发路径与限速，
+        // 一旦被 ROM 改回默认（尤其 tether_offload_disabled=1 会切成 CPU 软转发），
+        // 体感立刻掉速，容忍不了 30 秒的空窗。
         for ((key, value) in mapOf(
             "data_saver_mode" to "0", "mobile_data_always_on" to "1",
             "wifi_scan_throttle_enabled" to "0", "soft_ap_timeout_enabled" to "0",
             "tether_offload_disabled" to "0", "soft_ap_wifi6_state" to "1"
-        )) runCatching {
-            val old = Settings.Global.getString(resolver, key)
-            if (old != value && Settings.Global.putString(resolver, key, value)) {
-                originalSettings.putIfAbsent(key, old)
-                ownedSettings[key] = value
+        )) {
+            runCatching {
+                SettingsLock.set(
+                    SettingsLock.NS.GLOBAL, key, value,
+                    tier = SettingsLock.Tier.HIGH,
+                )
             }
         }
     }

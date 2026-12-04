@@ -10,6 +10,7 @@ import io.github.fairyxh.zhangsystemdex.core.DexContext
 import io.github.fairyxh.zhangsystemdex.core.FrameworkOps
 import io.github.fairyxh.zhangsystemdex.core.GameListProvider
 import io.github.fairyxh.zhangsystemdex.core.Logger
+import io.github.fairyxh.zhangsystemdex.core.SettingsLock
 import io.github.fairyxh.zhangsystemdex.core.ProcessUtils
 import io.github.fairyxh.zhangsystemdex.core.SettingsUtils
 import io.github.fairyxh.zhangsystemdex.core.ShellExecutor
@@ -36,26 +37,38 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
         //（2026-10-06：曾观察到开机后短时间内大量 Binder 往返与 Watchdog 相关）。
         // 内置应用（system/app/）的 Doze 白名单与多任务 Lock **始终**生效，
         // 不听从 doze_enable / locked_apps_enable（用户要求）。
-        val t = Thread({
+        // Doze 与多任务 Lock **分成两个线程**，互不阻塞。
+        // 真机教训：applyDozeList() 对 146 个包逐个走 Binder，耗时可达数十秒，
+        // 放在同一线程里会把 applyLockedApps() 堵死，导致多任务锁一直没写进去。
+        Thread({
             try { Thread.sleep(STARTUP_DELAY_MS) } catch (_: InterruptedException) { return@Thread }
             try {
+                val t0 = System.currentTimeMillis()
                 if (ctx.config.switch("doze_enable")) {
                     applyDozeList()
                 } else {
                     applyRequiredDozePackages()
                 }
+                Logger.i(name, "Doze 阶段耗时 ${System.currentTimeMillis() - t0}ms")
+            } catch (t2: Throwable) {
+                Logger.w(name, "启动期 Doze 应用失败: ${t2.message}")
+            }
+        }, "power-startup-doze").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
+
+        Thread({
+            try { Thread.sleep(STARTUP_DELAY_MS) } catch (_: InterruptedException) { return@Thread }
+            try {
+                val t1 = System.currentTimeMillis()
                 if (ctx.config.switch("locked_apps_enable")) {
                     applyLockedApps()
                 } else {
                     applyBuiltinLockedApps()
                 }
+                Logger.i(name, "多任务 Lock 阶段耗时 ${System.currentTimeMillis() - t1}ms")
             } catch (t2: Throwable) {
-                Logger.w(name, "启动期 Doze/Lock 应用失败: ${t2.message}")
+                Logger.w(name, "启动期 Lock 应用失败: ${t2.message}")
             }
-        }, "power-startup-apply")
-        t.isDaemon = true
-        t.priority = Thread.MIN_PRIORITY
-        t.start()
+        }, "power-startup-lock").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     }
 
     companion object {
@@ -105,6 +118,15 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
     }
 
     override fun tick() {
+        // 设置类周期回写锁定（多任务锁 NORMAL=30s）。
+        // 只写一次会被系统覆盖，这里每轮调一次，内部自行按 tier 节流。
+        runCatching {
+            if (lockedAppsRegistered) {
+                val fixed = SettingsLock.tick()
+                if (fixed > 0) Logger.i(name, "设置回写锁定：修正 $fixed 项")
+            }
+        }
+
         if (ctx.config.switch("doze_enable")) {
             nightlyDoze()
         }
@@ -183,6 +205,10 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
         writeLockedApps(packages.toList())
     }
 
+    /** 首次写入后登记到 SettingsLock，后续由 tick() 周期回写。 */
+    @Volatile
+    private var lockedAppsRegistered = false
+
     /** 实际写入 MIUI / ColorOS 的多任务锁定数据。 */
     private fun writeLockedApps(packages: List<String>) {
         try {
@@ -191,7 +217,14 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
             for (pkg in packages) arr.put(pkg)
             val root = JSONObject().put("u", -100).put("pkgs", arr)
             val locked = JSONArray().put(root)
-            SettingsUtils.putSystem("locked_apps", locked.toString())
+            // 登记进 SettingsLock：写一次只是个开头，之后由 tick() 每 30s 校验并改回。
+            // 多任务锁会被 launcher / 系统在最近任务列表变化时重写，
+            // 只写一次等于没写（与 tether_offload_disabled 同型问题）。
+            SettingsLock.set(
+                SettingsLock.NS.SYSTEM, "locked_apps", locked.toString(),
+                tier = SettingsLock.Tier.NORMAL,
+            )
+            lockedAppsRegistered = true
             Logger.i(name, "已写入 MIUI 锁定应用（${arr.length()} 个）")
 
             // ColorOS launcher lock file.

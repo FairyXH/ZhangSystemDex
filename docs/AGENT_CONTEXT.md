@@ -3207,3 +3207,25 @@ rps_sock_flow_entries = 32768 (8核 x 4096)
 日志无新增触发。
 
 **结论：可交付。** DexGuard 守护与全部网络优化均已真机验证。
+
+---
+
+## 自读自检（SelfCheck）—— 2026-12-04
+
+完整设计说明见 **docs/SELFCHECK.md**。要点：
+
+- 引擎 `core/SelfCheck.kt`（10 组 37 项），周期 `modules/SelfCheckModule.kt`；
+  接口 `GET /api/selftest`（`?detail=1` 带明细）与 `POST /api/selftest/run`；
+  端口 **26437**（不是 Operit 的 42171）。
+- 全部只读、零副作用；与 `SelfTest.kt`（一次性主动探测）是两件不同的事，不要合并。
+- 计分：SKIP 不进分母，但 `coverage` 单独暴露，`verdict` 必写「N 项未验证」；
+  `skipped>0 && coverage<80` 时灯号降为黄，避免绿点掩盖覆盖不足。
+- 已修三处假偏差：RPS 把虚拟设备算进分母、Doze 校验未安装的包、
+  HMA 字段名写错（真实为 `templates["Zhang-Protect-BlackList"]`）。
+- 已加入启动竞态防抖：连续两轮失败/偏差项指纹一致才写 `module.prop`，
+  首轮不稳定保持 ⚪ 初始态；API 始终返回最新真实读数。
+- `selftest_enable` 默认 true，必须留在 `SPECIAL_DEFAULT_TRUE` 集合内
+  （曾误入 KDoc 注释块，导致开关恒为 false）。
+- **打包前必须把母版 `module.prop` 重置为 `description=⚪ ZhangProtect｜自检未运行`**，
+  否则会把开发机运行时状态带进发布包。
+- 真机验收：重置 ⚪ 后 kill daemon，t=10s/20s 保持 ⚪，t=30s 落为 🟢，150s 无闪烁。

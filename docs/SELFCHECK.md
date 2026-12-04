@@ -75,6 +75,45 @@ coverage= round(scored * 100 / total)   // 覆盖率，单独暴露
   "templates": { "Zhang-Protect-WhiteList": ..., "Zhang-Protect-BlackList": ... } }
 ```
 
+### 5.4 通知/无障碍授权列表：不能用长度字段截断
+
+`/data/system/users/0/settings_secure.xml` 虽名为 xml，实际是 SettingsProvider 的
+**二进制序列化**格式。一个条目长这样：
+
+```
+<键名 30 字节> / 00 05 02 64 63 6f 6d 2e 6f ...
+                    │  │  │  └ 'c' 'o' 'm' '.' 'o' ...
+                    │  │  └ 0x64 = 100
+                    │  └ 0x02 = String
+                    └ tag
+```
+
+**坑**：`0x64`（100）不是总长度，只是首段长度。实测通知监听项真实值是 **613 字节**、
+无障碍是 **748 字节**。原实现按 len 截断，得到的前 100 字节里也含 `.`，于是
+`if (v.contains(".")) return v` 立刻返回——保底的长扫描路径永远走不到。
+
+后果：`com.catchingnow.np` / `com.ai.assistance.operit` / `app.operit` 三个包只匹配上
+一个，自检稳定报 `1/3 命中`（WARN）与 `0/1 命中`（FAIL）。**连续 8/8 轮复现**，
+不是偶发，也不是 namespace 或权限问题（已验证 daemon 与 ksu shell 看到的文件
+md5 完全一致）。
+
+**正确做法**：忽略 len 字段，从值起点开始**扫描连续可打印 ASCII 直到遇到非打印字节**。
+
+```kotlin
+var k = i + 4            // 跳过 tag / type / len
+val sb = StringBuilder()
+while (k < b.size) {
+    val c = b[k].toInt() and 0xFF
+    if (c < 0x20 || c > 0x7E) break
+    sb.append(c.toChar()); k++
+}
+```
+
+**另一个教训**：`settings get secure xxx` 走 ShellExecutor 双闸门，可能超时返回空或
+残缺串。自检应**字节直读优先、shell 兜底**，否则会把读取失败误判成「没授权」。
+
+修复后真机 8/8 轮全绿：通知 3/3、无障碍 1/1、总分 31/31、覆盖 84%。
+
 ## 6. 启动竞态防抖
 
 **问题**：daemon 重启后第一轮抽检可能撞上其它模块尚未完成首轮写入、或系统服务未就绪，出现一次性 WARN，下一轮即恢复。若每轮都写 `module.prop`，用户下拉通知栏会看到绿黄闪烁——那是采样时机问题，不是真实故障。

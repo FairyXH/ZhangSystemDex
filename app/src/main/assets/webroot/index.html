@@ -2250,6 +2250,35 @@ input[type="number"]{ -moz-appearance:textfield; }
 }
 .selfcheck__detail[hidden]{ display:none; }
 
+/* 展开区顶部操作栏：手动触发一次检测 */
+.selfcheck__actions{
+  display:flex;
+  align-items:center;
+  gap:var(--sp-3);
+  flex-wrap:wrap;
+  padding:var(--sp-3) var(--sp-4);
+  border-bottom:1px solid var(--b-line);
+  background:var(--s-surface);
+}
+.selfcheck__hint{
+  font-size:var(--fs-xs);
+  color:var(--t-tertiary);
+  line-height:var(--lh-snug);
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+/* 检测进行中：图标匀速旋转，文字改为「检测中…」 */
+.sc-run__ico{ transform-origin:50% 50%; }
+.selfcheck__actions.is-running .sc-run__ico{
+  animation:sc-spin .9s linear infinite;
+}
+@keyframes sc-spin{ to{ transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce){
+  .selfcheck__actions.is-running .sc-run__ico{ animation:none; }
+}
+
 /* 分组头 */
 .sc-group + .sc-group{ border-top:1px solid var(--b-line); }
 .sc-group__head{
@@ -2488,6 +2517,13 @@ input[type="number"]{ -moz-appearance:textfield; }
       </button>
 
       <div class="selfcheck__detail" id="selfCheckDetail" hidden>
+        <div class="selfcheck__actions">
+          <button class="c-btn c-btn--outline c-btn--sm" id="scRunBtn" type="button">
+            <svg class="ico sc-run__ico" style="width:14px;height:14px"><use href="#i-refresh"/></svg>
+            <span id="scRunLabel">立即检测</span>
+          </button>
+          <span class="selfcheck__hint" id="scRunHint">后台每 30 秒自动抽检一次</span>
+        </div>
         <div id="scGroups"><div class="sc-empty">正在读取…</div></div>
       </div>
 
@@ -3962,6 +3998,53 @@ async function refreshSelfCheck(forceDetail){
   }
 }
 
+/**
+ * 手动触发一次抽检（POST /api/selftest/run），完成后刷新卡片与明细。
+ *
+ * 为什么不直接复用 refreshSelfCheck：那个是 GET，只读取「最近一次」快照；
+ * 手动检测必须真的让后端跑一轮，所以走 POST。
+ */
+async function runSelfCheckNow(){
+  const btn = $("#scRunBtn");
+  const label = $("#scRunLabel");
+  const hint = $("#scRunHint");
+  const actions = btn ? btn.closest(".selfcheck__actions") : null;
+  if (!btn || btn.disabled) return;
+
+  const prevLabel = label ? label.textContent : "";
+  btn.disabled = true;
+  if (actions) actions.classList.add("is-running");
+  if (label) label.textContent = "检测中…";
+  if (hint) hint.textContent = "正在从系统读取实际值并比对…";
+
+  try{
+    const r = await api("/api/selftest/run", {});
+    // 后端返回的是本轮快照摘要；随后再拉一次带明细的完整数据用于渲染
+    if (label) label.textContent = "已完成";
+    if (hint){
+      // api() 返回的是 {ok,code,result:{...}} 外层结构，统计值在 result 里
+      const rr = (r && r.result) ? r.result : r;
+      const ok = rr && typeof rr.passed === "number";
+      hint.textContent = ok
+        ? ("本轮 " + rr.passed + "/" + (rr.passed + (rr.warned||0) + (rr.failed||0)) + " 通过")
+        : "本轮已完成";
+    }
+    await refreshSelfCheck(SC_STATE.open);
+  }catch(e){
+    // 失败就如实说失败，不做乐观更新
+    if (label) label.textContent = "重试";
+    if (hint) hint.textContent = "检测失败：" + (e && e.message ? e.message : e);
+  }finally{
+    btn.disabled = false;
+    if (actions) actions.classList.remove("is-running");
+    // 恢复按钮文字，但把提示保留一小会儿再归位
+    setTimeout(function(){
+      if (label) label.textContent = prevLabel || "立即检测";
+      if (hint) hint.textContent = "后台每 30 秒自动抽检一次";
+    }, 2600);
+  }
+}
+
 function initSelfCheck(){
   const card = $("#selfCheck");
   const detail = $("#selfCheckDetail");
@@ -3973,6 +4056,15 @@ function initSelfCheck(){
     detail.hidden = !SC_STATE.open;
     if (SC_STATE.open) refreshSelfCheck(true);
   };
+
+  // 手动检测按钮：阻止冒泡，避免触发 card.onclick 把面板收起
+  const runBtn = $("#scRunBtn");
+  if (runBtn){
+    runBtn.addEventListener("click", function(ev){
+      ev.stopPropagation();
+      runSelfCheckNow();
+    });
+  }
 
   // 首次立即拉一次（只要摘要），之后每 30s 刷新一次
   refreshSelfCheck(false);

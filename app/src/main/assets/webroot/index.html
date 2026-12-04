@@ -3982,7 +3982,10 @@ function renderSelfCheckDetail(d){
 async function refreshSelfCheck(forceDetail){
   try{
     const wantDetail = forceDetail || SC_STATE.open;
-    const d = await api("/api/selftest" + (wantDetail ? "?detail=1" : ""));
+    const raw = await api("/api/selftest" + (wantDetail ? "?detail=1" : ""));
+    // api() 不拆信封：返回 {ok,code,result}，真正数据在 result 里。
+    // 不拆就会永远走「未抽检」分支，卡片与明细都出不来。
+    const d = (raw && raw.result) ? raw.result : raw;
     SC_STATE.data = d;
     SC_STATE.loadedAt = Date.now();
     SC_STATE.detail = !!wantDetail;

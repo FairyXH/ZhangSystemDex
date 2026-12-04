@@ -608,30 +608,64 @@ object SelfCheck {
             )
         )
 
-        // --- 3.1 CPU 最高频：模块只允许「下调上限」，绝不允许 min==max 锁频 ---
+        // --- 3.1 CPU 频率：区分「主动锁频」与「热控压缩上限」 ---
+        //
+        // 判据不能只看 min==max。真机取证（2026-12-04）：
+        //   本机硬件上限 2265600/3148800/2956800/3302400，
+        //   但 scaling_max 常态只有 1689600/1612800/1363200；
+        //   /sys/kernel/msm_performance/parameters/cpu_max_freq 里正是后一组值，
+        //   说明 perf HAL 常驻下发上限。高温时内核把 scaling_min 自动 clamp 到
+        //   scaling_max，出现 min==max —— 没有人抬高 min，是 max 被压低的结果。
+        //   旧判据在此场景必报 FAIL，把 ROM 热控误判成模块越界（实测 5.8% 采样命中）。
         try {
             val base = File("/sys/devices/system/cpu")
-            val policies = (base.listFiles { f -> f.isDirectory && f.name.matches(Regex("cpu\\d+")) } ?: emptyArray())
+            val cpus = (base.listFiles { f -> f.isDirectory && f.name.matches(Regex("cpu\\d+")) }
+                ?: emptyArray()).sortedBy { it.name.removePrefix("cpu").toIntOrNull() ?: 999 }
             var checked = 0
-            var locked = 0
-            for (p in policies) {
-                val dir = File(p, "cpufreq")
+            var realLock = 0      // 真锁频：min 被抬到硬件满频
+            var thermalCap = 0     // 热控压缩：max 低于硬件上限，min 被 clamp
+            val samples = ArrayList<String>()
+            for (c in cpus) {
+                val dir = File(c, "cpufreq")
                 if (!dir.isDirectory) continue
                 val mn = readText(File(dir, "scaling_min_freq").path)?.toLongOrNull() ?: continue
                 val mx = readText(File(dir, "scaling_max_freq").path)?.toLongOrNull() ?: continue
+                val hwMax = readText(File(dir, "cpuinfo_max_freq").path)?.toLongOrNull() ?: 0L
                 checked++
-                if (mn > 0 && mn == mx) locked++
+                if (mn > 0 && mn == mx) {
+                    // min==max：看 max 是不是硬件满频
+                    if (hwMax > 0 && mx >= hwMax) realLock++ else thermalCap++
+                    if (samples.size < 3) samples.add("${c.name}=${mn / 1000}MHz")
+                }
             }
+            // perf HAL 下发的上限，作为佐证放在 detail 里
+            val perfCap = readText("/sys/kernel/msm_performance/parameters/cpu_max_freq")
+            val capNote = if (perfCap.isNullOrBlank()) "" else "perfHAL: " + perfCap.trim().take(60)
+
             if (checked == 0) {
                 out.add(Item("power.freq", g, "CPU 调频策略", Status.SKIP, "有 policy", "不可读"))
             } else {
+                val status = when {
+                    realLock > 0 -> Status.FAIL
+                    thermalCap > 0 -> Status.WARN
+                    else -> Status.PASS
+                }
+                val actual = when {
+                    realLock > 0 -> "$realLock/$checked 个被拉到满频（主动锁频）" +
+                        (if (samples.isNotEmpty()) " " + samples.joinToString(",") else "")
+                    thermalCap > 0 -> "min==max $thermalCap/$checked 个（热控压低上限，非模块行为）"
+                    else -> "0/$checked 出现锁频"
+                }
                 out.add(
                     Item(
-                        "power.freq", g, "CPU 无锁频",
-                        if (locked == 0) Status.PASS else Status.FAIL,
-                        "0 个 policy 出现 min==max",
-                        "$locked/$checked 个被锁",
-                        if (locked > 0) "锁频属越界，必须解开" else "",
+                        "power.freq", g, "CPU 调频",
+                        status,
+                        "min 不得被抬到硬件满频",
+                        actual,
+                        buildString {
+                            if (realLock > 0) append("锁频属越界，必须解开。")
+                            if (capNote.isNotEmpty()) append(capNote)
+                        },
                     )
                 )
             }

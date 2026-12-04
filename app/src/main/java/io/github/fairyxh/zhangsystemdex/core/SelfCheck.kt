@@ -89,6 +89,22 @@ object SelfCheck {
     var last: Snapshot? = null
         private set
 
+    /**
+     * 上一轮「失败/偏差项」指纹，用于判断结果是否已稳定。
+     *
+     * 为什么需要：daemon 刚重启时第一轮抽检可能撞上其它模块尚未完成首轮写入、
+     * 或系统服务未就绪，出现一次性 WARN，下一轮即恢复。若把每轮结果都写进
+     * module.prop，用户会看到绿黄闪烁——那是采样时机问题，不是真实故障。
+     *
+     * 规则：连续两轮指纹一致才写入 module.prop；首轮不稳定时保持 ⚪ 初始态。
+     * 注意：API（/api/selftest）始终返回最新真实读数，这里只影响对外展示。
+     */
+    @Volatile
+    private var prevFingerprint: String? = null
+
+    @Volatile
+    private var stable: Snapshot? = null
+
     @Volatile
     var lastRunMs: Long = 0L
         private set
@@ -146,6 +162,25 @@ object SelfCheck {
         emptyList()
     }
 
+    /**
+     * 当前已安装应用的包名集合，直读 `/data/system/packages.list`（每行首列即包名）。
+     *
+     * 为什么不用 `pm list packages`：那要 fork 一个子进程，在 daemon 刚启动的
+     * 窗口内可能返回空串；本引擎把它当「无法判定」而不是「没有已安装包」，
+     * 读不到就返回空集合，由调用方降级为 SKIP。
+     */
+    private fun readInstalledPackages(): Set<String> = try {
+        val f = File("/data/system/packages.list")
+        if (!f.exists() || !f.canRead()) emptySet()
+        else f.readLines()
+            .asSequence()
+            .map { it.substringBefore(' ').trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    } catch (_: Throwable) {
+        emptySet()
+    }
+
     // ======================================================================
     // 主入口
     // ======================================================================
@@ -199,7 +234,24 @@ object SelfCheck {
         lastRunMs = snap.ts
 
         publishToRegistry(snap)
-        writeModuleProp(ctx, snap)
+
+        // 稳定判定：连续两轮「失败/偏差项指纹」一致才写 module.prop，
+        // 防止启动竞态把模块简介刷成假黄/假红。首轮不稳定则保持 ⚪ 初始态。
+        val fp = snap.items
+            .filter { it.status == Status.FAIL || it.status == Status.WARN }
+            .joinToString("|") { "${it.id}:${it.status}" }
+        if (fp == prevFingerprint) {
+            stable = snap
+            writeModuleProp(ctx, snap)
+        } else {
+            prevFingerprint = fp
+            val keep = stable
+            if (keep != null) {
+                writeModuleProp(ctx, keep)
+            } else {
+                Logger.i("SelfCheck", "结果尚未稳定（指纹变化），module.prop 保持初始态")
+            }
+        }
         logDelta(ctx, snap)
         return snap
     }
@@ -515,10 +567,13 @@ object SelfCheck {
                 // 只校验**当前已安装**的包：名单里留着未安装的包是正常的（换机/卸载后
                 // 仍保留意图），它们本来就不可能出现在系统白名单里，拿它们当分母会
                 // 制造假偏差（曾把 35/76 报成偏差，实际已安装项 100% 命中）。
-                val installed = sh("pm list packages")?.replace("package:", "")
-                    ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
-                    ?: emptySet()
-                val target = if (installed.isEmpty()) mine else mine.filter { it in installed }
+                //
+                // 已安装集合**直读 /data/system/packages.list**，不走 `pm list packages`：
+                // 后者在 daemon 刚启动的窗口内可能返回空串，一旦被当成「没有已安装包」
+                // 就会退回校验全部名单项，制造假偏差，且该偏差每轮跳变会让稳定判定
+                // 永远无法收敛（module.prop 卡在 ⚪ 不更新）。
+                val installed = readInstalledPackages()
+                val target = if (installed.isEmpty()) emptyList() else mine.filter { it in installed }
                 val hit = target.count { dump.contains(it) }
                 val missList = target.filter { !dump.contains(it) }
                 out.add(

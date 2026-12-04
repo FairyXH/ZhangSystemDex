@@ -123,6 +123,17 @@ object SettingsUtils {
             ?.takeIf { it.isNotEmpty() && it != "null" }
     }
 
+    /**
+     * 删除一个 global 键（探针清理用）。
+     *
+     * `settings delete` 没有 ContentResolver 等价物，一律走 shell。
+     * 返回该键是否已不存在（读回 null 视为成功）。
+     */
+    fun deleteGlobal(key: String): Boolean {
+        ShellExecutor.run("settings delete global $key")
+        return getGlobal(key) == null
+    }
+
     fun getGlobal(key: String): String? {
         val cr = resolver()
         if (cr != null) {

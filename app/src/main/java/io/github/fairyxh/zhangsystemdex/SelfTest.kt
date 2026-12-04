@@ -133,6 +133,9 @@ object SelfTest {
 
     // ---------- core tool verification ----------
 
+    /** 探针专用全局键，用完即删（见 toolChecks）。 */
+    private const val KEY_PROBE = "zhang_selftest"
+
     private fun toolChecks(s: Summary, ctx: DexContext) {
         // FileUtils: write/read/chmod/rm via API paths.
         try {
@@ -183,12 +186,22 @@ object SelfTest {
             s.add("工具.PropUtils set/get/delete", Status.FAIL, t.message ?: "")
         }
 
-        // SettingsUtils: harmless global key round-trip.
+        // SettingsUtils: 全局键写/读往返探针。
+        //
+        // 这是一次性**能力探针**（验证 shell 回退通道能真正写进 settings），
+        // 不属于「需要周期维持的状态」，因此不纳入 SettingsLock。
+        // 但探针用完必须把键删干净，否则会在系统里永久留下 zhang_selftest=0，
+        // 既占用 global 命名空间，也会让「只写一次的残留项」审计误报。
         try {
-            SettingsUtils.putGlobal("zhang_selftest", "1")
-            val v = SettingsUtils.getGlobal("zhang_selftest")
-            SettingsUtils.putGlobal("zhang_selftest", "0")
-            s.add("工具.SettingsUtils global 写/读", if (v == "1") Status.PASS else Status.FAIL, "value=$v")
+            SettingsUtils.putGlobal(KEY_PROBE, "1")
+            val v = SettingsUtils.getGlobal(KEY_PROBE)
+            SettingsUtils.deleteGlobal(KEY_PROBE)
+            val gone = SettingsUtils.getGlobal(KEY_PROBE) == null
+            s.add(
+                "工具.SettingsUtils global 写/读",
+                if (v == "1" && gone) Status.PASS else Status.FAIL,
+                "write=$v purge=$gone"
+            )
         } catch (t: Throwable) {
             s.add("工具.SettingsUtils global 写/读", Status.FAIL, t.message ?: "")
         }

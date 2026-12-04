@@ -118,13 +118,24 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
     }
 
     override fun tick() {
-        // 设置类周期回写锁定（多任务锁 NORMAL=30s）。
-        // 只写一次会被系统覆盖，这里每轮调一次，内部自行按 tier 节流。
+        // 多任务锁的「登记」也必须周期执行。
+        //
+        // 2026-12-04 修正：原实现用 `if (lockedAppsRegistered)` 门控 SettingsLock.tick()，
+        // 而 lockedAppsRegistered 只在启动线程里 writeLockedApps() 成功后置位。
+        // 一旦那次启动线程失败（applyDozeList 长期占 Binder 池时很常见），
+        // 标志永远为 false，于是 SettingsLock.tick() 永远不跑，
+        // unlocked_apps 就退化成「只写一次」。这正是用户禁止的形态。
+        //
+        // 现在：未登记则先补登记（applyLockedApps 内部幂等，set 后 lockedAppsRegistered=true），
+        // 无论登记与否，SettingsLock.tick() 每轮都调（内部按 tier 节流）。
         runCatching {
-            if (lockedAppsRegistered) {
-                val fixed = SettingsLock.tick()
-                if (fixed > 0) Logger.i(name, "设置回写锁定：修正 $fixed 项")
+            if (!lockedAppsRegistered && ctx.config.switch("locked_apps_enable")) {
+                applyLockedApps()
             }
+        }
+        runCatching {
+            val fixed = SettingsLock.tick()
+            if (fixed > 0) Logger.i(name, "设置回写锁定：修正 $fixed 项")
         }
 
         if (ctx.config.switch("doze_enable")) {

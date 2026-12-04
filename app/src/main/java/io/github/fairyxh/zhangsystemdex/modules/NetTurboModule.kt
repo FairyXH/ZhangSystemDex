@@ -62,6 +62,11 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
     private var lastTetherSet: List<String> = emptyList()
 
     override fun onStart() {
+        // 这里只做「开机立即生效」，**不是唯一入口**。
+        // 2026-12-04：用户定调「所有功能必须周期覆盖，没有例外」。
+        // 原先 applyProperties()/applySettings() 只在本函数调用一次，
+        // onStart 抛出或 entries 未登记时就永远不再重试。
+        // 现已在 tick() 里同样调用二者（均幂等），此处的调用仅缩短冷启动空窗。
         applyProperties()
         syncTcpBuffersFromDevice()
         applySettings()
@@ -97,6 +102,17 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
 
         // 网络降温档清零：纯 sysfs 读写，无子进程
         clampCooling(resolveCoolingDevices())
+
+        // 属性周期覆盖（用户定调：无例外）。
+        // applyProperty() 内部先读后比，值相同直接 return，不产生任何 fork。
+        // persist.vendor.* 这类属性 ROM 的 wifi 服务会在热点/省电切换时改写，
+        // 只在 onStart 写一次会被覆盖回默认。
+        runCatching { applyProperties() }
+
+        // 设置类「登记」也必须周期执行：SettingsLock 只能纠正「已登记」的条目，
+        // 若 onStart 那次 set() 从未执行（异常/热重载），tick 永远无从纠正。
+        // set() 对已存在的 entry 只更新 want，不重复 fork（写入由 tick 节流驱动）。
+        runCatching { applySettings() }
 
         // 设置类周期回写锁定：ROM 会在热点启动/Doze 切换时把值改回默认，
         // 只写一次等于没写。内部按 SettingsLock.intervalMs 节流，每轮调无妨。
@@ -378,6 +394,13 @@ class NetTurboModule(ctx: DexContext) : DaemonLoop(ctx, 10_000L, pauseAware = fa
             "wifi_scan_throttle_enabled" to "0", "soft_ap_timeout_enabled" to "0",
             "tether_offload_disabled" to "0", "soft_ap_wifi6_state" to "1"
         )) {
+            // 已登记且期望值未变 -> 跳过。
+            //
+            // SettingsLock.set() 会「登记 + 立即写一次」，而本函数现在每轮 tick 都跑。
+            // 若不做这层判断，每 10 秒会白白 fork 6 次 shell（settings put），
+            // 而回写本身已由 SettingsLock.tick() 按 tier 节流驱动。
+            // 这里只在「首次登记」或「期望值变化」时才 set。
+            if (SettingsLock.wanted(SettingsLock.NS.GLOBAL, key) == value) continue
             runCatching {
                 SettingsLock.set(
                     SettingsLock.NS.GLOBAL, key, value,

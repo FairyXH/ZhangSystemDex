@@ -228,13 +228,37 @@ object ShellExecutor {
 
     // ======================= 熔断保护 =======================
 
-    /** 重命令判定：这些命令的最终执行体是 system_server，会占用其 Binder 线程。 */
+    /**
+     * 重命令判定：这些命令的最终执行体是 system_server，会占用其 Binder 线程。
+     *
+     * ## 2026-12-04 修正：settings 不再是重命令
+     *
+     * 原实现把 settings 也算重命令，于是它同时受两层限制：
+     *   1. heavySemaphore（被 dumpsys 长期占住）；
+     *   2. PSI 熔断 —— 内存压力高时直接拒绝，连执行都不执行。
+     *
+     * 设备常态内存吃紧（MemAvailable 常在 900MB 以下，PSI some avg10 > 25），
+     * 熔断频繁打开。实测证据（2026-12-04 12:03:49）：
+     *
+     *   [ShellExecutor] 熔断保护中（冷却=false 内存压力高=true）：拒绝重命令
+     *   （累计跳过 201 条），cmd=settings get secure enabled_accessibility_services
+     *
+     * 后果是周期回写整批被拒：tether_offload_disabled 被改成 1 之后花了 25 秒
+     * 才恢复成 0（HIGH 档配的是 10 秒），6 项 global 一次性全部记 WARN，
+     * 周期锁定形同虚设。
+     *
+     * 而 settings get/put 实测只需 50~100ms（真机 settings put system 56ms），
+     * 不像 dumpsys 那样在 system_server 里悬停数秒，不会耗尽 Binder 池。
+     * 因此把它归到轻命令通道：仍然串行（lightSemaphore=1），但不受熔断拦截。
+     */
     private fun isHeavyCommand(cmd: String): Boolean {
         val c = cmd.trim()
+        // settings 是轻量 SettingsProvider 调用，必须让周期回写永远能执行。
+        if (c.startsWith("settings ")) return false
         return HEAVY_PREFIXES.any { c.startsWith(it) } ||
             c.contains("dumpsys ") || c.contains("cmd package ") ||
             c.contains("cmd appops ") || c.contains("cmd notification ") ||
-            c.startsWith("pm ") || c.startsWith("am ") || c.contains("settings ")
+            c.startsWith("pm ") || c.startsWith("am ")
     }
 
     /** 熔断是否处于打开（冷却）状态。 */
@@ -296,7 +320,7 @@ object ShellExecutor {
     private const val SLOW_CMD_MS = 6000L
     private const val COOLDOWN_BASE_MS = 20_000L
     private const val COOLDOWN_MAX_MS = 120_000L
-    private val HEAVY_PREFIXES = listOf("dumpsys", "cmd ", "pm ", "am ", "service ", "settings ")
+    private val HEAVY_PREFIXES = listOf("dumpsys", "cmd ", "pm ", "am ", "service ")
 
     private fun execLocked(cmd: String, timeoutMs: Long): Pair<Int, String> {
         return try {

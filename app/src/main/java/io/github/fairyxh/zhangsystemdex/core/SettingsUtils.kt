@@ -12,6 +12,20 @@ import android.provider.Settings
  * caller") because the thread is not attached to ActivityManager. The first
  * failure is logged once, then every later call goes straight to shell so a
  * per-cycle loop does not spam WARN lines.
+ *
+ * ## 2026-12-04 修复：shell 回退必须给值加引号
+ *
+ * 原实现是 `ShellExecutor.run("settings put system $key $value")`，而
+ * ShellExecutor 用 `ProcessBuilder("/system/bin/sh", "-c", cmd)` 执行，
+ * 值会被 shell 重新分词。
+ *
+ * 真机证据（2026-12-04 11:57）：`PowerManagerModule` 把 146 个包的多任务锁
+ * JSON（613 字节，形如 `[{"packageName":"app.operit",...}]`）写入
+ * system/locked_apps 后，`settings get system locked_apps` 读回 `[]`，
+ * 日志报「回写失败 system/locked_apps」。手工写 `{"test":1}` 成功、读回一致，
+ * 差别只在长度（含空格后参数变多）。加单引号包裹后写入成功。
+ *
+ * 同样影响 NetTurbo 的 tether_offload_disabled 之外的任何含空格值。
  */
 object SettingsUtils {
     @Volatile
@@ -29,6 +43,15 @@ object SettingsUtils {
         }
     }
 
+    /**
+     * 把任意字符串变成 sh 的单一字面量参数。
+     *
+     * 用单引号包裹，只转义单引号本身（`'` → `'\''`）。这是 POSIX sh 里
+     * 唯一不会引入二次展开的写法：`"` 内的 `$`/`` ` ``/`\` 仍会被解释，
+     * 所以不能直接用双引号。
+     */
+    private fun shq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
     /** 写入并回读校验。任一层失败返回 false；shell 兜底后再校验一次。 */
     fun putGlobal(key: String, value: String): Boolean {
         val cr = resolver()
@@ -41,7 +64,7 @@ object SettingsUtils {
                 frameworkFailed("ContentResolver global put", t)
             }
         }
-        ShellExecutor.run("settings put global $key $value")
+        ShellExecutor.run("settings put global $key ${shq(value)}")
         return getGlobal(key) == value
     }
 
@@ -57,7 +80,7 @@ object SettingsUtils {
                 frameworkFailed("ContentResolver system put", t)
             }
         }
-        ShellExecutor.run("settings put system $key $value")
+        ShellExecutor.run("settings put system $key ${shq(value)}")
         return getSystem(key) == value
     }
 
@@ -83,7 +106,7 @@ object SettingsUtils {
                 frameworkFailed("ContentResolver secure put", t)
             }
         }
-        ShellExecutor.run("settings put secure $key $value")
+        ShellExecutor.run("settings put secure $key ${shq(value)}")
     }
 
     fun getSecure(key: String): String? {

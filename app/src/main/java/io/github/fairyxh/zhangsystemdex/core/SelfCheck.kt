@@ -169,6 +169,90 @@ object SelfCheck {
      * 窗口内可能返回空串；本引擎把它当「无法判定」而不是「没有已安装包」，
      * 读不到就返回空集合，由调用方降级为 SKIP。
      */
+    /**
+     * 直读 settings 数据库取某个 secure 键的值，绕开 shell。
+     *
+     * 为什么需要：`settings get secure xxx` 要 fork 子进程，在 daemon 繁忙时可能
+     * 被闸门挡住或超时返回空。而这两个键（通知/无障碍授权）是自检的核心判据，
+     * 读失败不能当成「功能关闭」吞掉（那会掩盖真实掉授权）。
+     */
+    /**
+     * 从 settings 二进制数据库里取某个 secure 键的值，绕开 shell。
+     *
+     * 为什么需要：`settings get secure xxx` 要 fork 子进程，daemon 繁忙时可能被
+     * 闸门挡住或超时返回空。而通知/无障碍授权是自检的核心判据，读失败不能当成
+     * 「功能关闭」吞掉（那会掩盖真实的掉授权）。
+     *
+     * 实现注意：`/data/system/users/0/settings_secure.xml` 虽名为 xml，实际是
+     * SettingsProvider 的**二进制序列化**格式。实测一个条目长这样：
+     *
+     *   <键名30字节> / 00 05 02 64 <100 字节的值>
+     *                     │  │  └ 0x64 = 100，长度是 **1 字节**
+     *                     │  └ 0x02 = String 类型
+     *                     └ tag
+     *
+     * 用文本正则匹配 `name="..."` 必然落空。这里按字节扫描，定位键名后解析紧随其后的
+     * 「tag + type + 长度 + 值」结构。
+     */
+    private fun readSecureSetting(key: String): String = try {
+        val f = File("/data/system/users/0/settings_secure.xml")
+        if (!f.exists() || !f.canRead()) {
+            ""
+        } else {
+            val b = f.readBytes()
+            val needle = key.toByteArray(Charsets.UTF_8)
+            val at = indexOfBytes(b, needle)
+            if (at < 0) "" else extractSettingValue(b, at + needle.size)
+        }
+    } catch (_: Throwable) {
+        ""
+    }
+
+    /**
+     * 从 [from] 开始向后找 `00 05 <type> <len> <value>` 结构并返回 value。
+     *
+     * 长度字节只有 1 位（0x64 = 100）。当值长度 > 255 时单字节长度不够用，
+     * 此时退回「一直扫到不可打印字符为止」的保底路径。
+     * 不把 type 写死成 0x02：只要长度与内容自洽就采纳，ROM 换版本时不至于静默失效。
+     */
+    private fun extractSettingValue(b: ByteArray, from: Int): String {
+        var i = from
+        val limit = minOf(b.size - 5, from + 40)
+        while (i < limit) {
+            val isHeader = (b[i].toInt() and 0xFF) == 0x00 &&
+                (b[i + 1].toInt() and 0xFF) == 0x05
+            if (isHeader) {
+                // 值从 tag 之后第 4 个字节开始（跳过 type 与 len）。
+                // 注意：**不能用 len 截断**——它只是首段长度；真实值是
+                // 连续的 ASCII 串（通知 613 字节 / 无障碍 748 字节）。
+                var k = i + 4
+                val sb = StringBuilder()
+                while (k < b.size) {
+                    val c = b[k].toInt() and 0xFF
+                    if (c < 0x20 || c > 0x7E) break
+                    sb.append(c.toChar())
+                    k++
+                }
+                val v = sb.toString()
+                if (v.length >= 3 && v.contains(".")) return v
+            }
+            i++
+        }
+        return ""
+    }
+
+    /** 在字节数组里查找子串，返回首次出现的下标，找不到返回 -1。 */
+    private fun indexOfBytes(hay: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty() || needle.size > hay.size) return -1
+        outer@ for (i in 0..(hay.size - needle.size)) {
+            for (j in needle.indices) {
+                if (hay[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
+    }
+
     private fun readInstalledPackages(): Set<String> = try {
         val f = File("/data/system/packages.list")
         if (!f.exists() || !f.canRead()) emptySet()
@@ -705,9 +789,33 @@ object SelfCheck {
             out.add(Item(id, g, "${label}保活", Status.SKIP, "名单非空", "空"))
             return
         }
-        val dump = sh(dumpCmd) ?: ""
+        // 读授权列表。**直读 settings 二进制库优先**：不 fork 子进程，不受
+        // ShellExecutor 闸门限流影响。实测 daemon 内 `settings get` 偶发超时/截断，
+        // 若把它当权威来源会报出浮动的假 FAIL（6 轮采样中 3 轮复现）。
+        val settingKey = if (dumpCmd.contains("enabled_accessibility_services")) {
+            "enabled_accessibility_services"
+        } else {
+            "enabled_notification_listeners"
+        }
+        var dump = readSecureSetting(settingKey)
+        if (dump.isBlank()) {
+            // 文件读失败才退回 shell，并重试一次
+            dump = sh(dumpCmd) ?: ""
+            if (dump.isBlank() || dump == "null") {
+                try {
+                    Thread.sleep(300)
+                } catch (_: InterruptedException) {
+                }
+                dump = sh(dumpCmd) ?: ""
+            }
+        }
         if (dump.isBlank() || dump == "null") {
-            out.add(Item(id, g, "${label}保活", Status.SKIP, "可读", "系统未返回"))
+            out.add(
+                Item(
+                    id, g, "${label}保活", Status.SKIP,
+                    "可读", "读取失败（settings 库与 shell 均未返回）",
+                )
+            )
             return
         }
         val hit = mine.count { dump.contains(it) }

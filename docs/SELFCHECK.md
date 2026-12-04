@@ -114,6 +114,57 @@ while (k < b.size) {
 
 修复后真机 8/8 轮全绿：通知 3/3、无障碍 1/1、总分 31/31、覆盖 84%。
 
+### 5.5 前端取数：必须拆一层 result 信封
+
+本项目里 `api(path, body)` **不拆信封**，原样返回后端 JSON。但并非所有接口都用同一种外层结构：
+
+| 接口 | 返回形态 |
+|---|---|
+| `/api/paths`、`/api/oom/status`、`/api/powerstatus` … | 数据直接在顶层 |
+| `/api/selftest`、`/api/selftest/run` | 多套一层 `{ok, code, result:{...}}` |
+
+把 selftest 的返回值直接当 result 用，`d.hasResult` / `d.items` 全是 `undefined`，
+于是永远走「等待首次抽检」分支 —— **卡片和明细都是空的**，但手动检测的提示仍能显示
+「31/31 通过」（因为那处单独读了 `r.result.passed`），表现极具迷惑性。
+
+正确写法：
+
+```js
+const raw = await api("/api/selftest");
+const d = (raw && raw.result) ? raw.result : raw;   // 兼容两种形态
+```
+
+**排查提示**：遇到「有数字但列表不显示」，先确认取数层级，再看渲染函数。
+
+### 5.6 CPU 锁频：min==max 不等于模块越界
+
+原判据只要 `scaling_min_freq == scaling_max_freq` 就报 FAIL。真机取证推翻了它：
+
+```
+硬件上限 cpuinfo_max : 2265600 / 3148800 / 2956800 / 3302400
+常态 scaling_max     : 1689600 / 1612800 / 1612800 / 1363200
+perf HAL 下发        : /sys/kernel/msm_performance/parameters/cpu_max_freq
+                       0:1689600 1:1689600 2:1612800 ... 7:1363200  ← 与 scaling_max 一致
+```
+
+高温（72~78℃）时内核把 `scaling_min` 自动 clamp 到 `scaling_max`，**没有人抬高 min**
+——是 max 先被压低的结果。这属于 ROM 热控保护，不是模块越界。
+120 次采样中 7 次（5.8%）命中，导致模块简介红灯闪烁且指向错误方向。
+
+新判据分三档：
+
+| 条件 | 判定 | 含义 |
+|---|---|---|
+| `min==max` 且 `max >= cpuinfo_max` | **FAIL** | 真把 min 拉到硬件满频，属越界 |
+| `min==max` 但 `max < cpuinfo_max` | **WARN** | 热控压缩上限，系统保护行为 |
+| `min < max` | **PASS** | 正常 |
+
+`detail` 里附带 perf HAL 的 `cpu_max_freq` 读数，便于分辨到底是谁在压频。
+
+> 另注：模块自身的 `PerformanceModule.applyMaxCpu()` 确实会把 min 写成 max，
+> 但它只在 `max_cpu_enable=true` 时执行，且该开关默认为 `false`。
+> 排查这类问题先查开关，再怀疑代码。
+
 ## 6. 启动竞态防抖
 
 **问题**：daemon 重启后第一轮抽检可能撞上其它模块尚未完成首轮写入、或系统服务未就绪，出现一次性 WARN，下一轮即恢复。若每轮都写 `module.prop`，用户下拉通知栏会看到绿黄闪烁——那是采样时机问题，不是真实故障。

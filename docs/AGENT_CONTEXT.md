@@ -2238,7 +2238,7 @@ API 验证：`/api/builtin/status` count=45、guard 45、forcedOom 8 项；`/api
 ### 沉淀的硬规则（写进 ADAPT.md §7.6 与 §8）
 1. **任何遍历数十个包的循环，禁止逐包发 system_server IPC** —— 必须批量枚举或读文件/DB。
 2. 探测结果（**含空结果**）必须缓存并落盘，避免永久重试。
-3. 重命令必须走 `ShellExecutor`（熔断+串行），**不要绕过它直接 ProcessBuilder**。
+3. 命令必须走 `ShellExecutor`（串行），**不要绕过它直接 ProcessBuilder**。`settings` 已归轻命令通道（不受熔断拦截，见「设置类周期回写锁定」节）；dumpsys/cmd/pm/am/service 仍是重命令。
 4. 新增 daemon 循环前先算「每轮 IPC 条数 × 频率」，>10 条/分钟即需警惕。
 
 ### 排查技巧（零/低 IPC，避免诊断本身加压）
@@ -3229,3 +3229,79 @@ rps_sock_flow_entries = 32768 (8核 x 4096)
 - **打包前必须把母版 `module.prop` 重置为 `description=⚪ ZhangProtect｜自检未运行`**，
   否则会把开发机运行时状态带进发布包。
 - 真机验收：重置 ⚪ 后 kill daemon，t=10s/20s 保持 ⚪，t=30s 落为 🟢，150s 无闪烁。
+
+---
+
+## 设置类周期回写锁定（SettingsLock）—— 2026-12-04
+
+用户定调：**所有设置类写入必须周期回写锁定，禁止只写一次**；高敏感项 10s，
+其余按重要性分 10s / 30s / 10min。
+
+### 架构
+
+`core/SettingsLock.kt`：`NS`（GLOBAL/SYSTEM/SECURE）× `Tier`（HIGH 10s /
+NORMAL 30s / LOW 600s）。`set()` 登记期望值并捕获 original，`tick()` 按 tier
+节流遍历该档全部 entries，漂移就改回并记日志，`release(restore=true)` 还原。
+
+接入点：`NetTurboModule`（6 项设置归 HIGH）、`PowerManagerModule`
+（`system/locked_apps` 归 NORMAL）。两者均在自己的 tick 里驱 `SettingsLock.tick()`；
+内部按 tier 全量遍历不区分调用方，不存在互相饿死。
+
+### 两个必须知道的真 bug（已修）
+
+**① shell 回退缺引号 —— 长值写入静默失败**
+
+`SettingsUtils.putSystem` 原本是 `ShellExecutor.run("settings put system $key $value")`。
+ShellExecutor 用 `ProcessBuilder("/system/bin/sh", "-c", cmd)`，值会被 shell 重新分词。
+146 个包的 `locked_apps` JSON（3800 字节，含空格）被拆成多参数，写入直接失败，
+但 `getSystem()` 回读同样拿到 `[]`，于是被误判为「写入成功」。
+症状：日志「已写入 MIUI 锁定应用（146 个）」但 `settings get system locked_apps` 恒为 `[]`。
+短值 `{"test":1}` 能写成功，这正是长度/分词才踩坑的特征。
+修法：加 `shq()`（`'` + `replace("'", "'\\''")` + `'`），global/system/secure 三处全加。
+现已实测 3800 字节完整往返。
+
+**② `settings` 被误判重命令 —— 周期回写被熔断整批拒绝**
+
+`isHeavyCommand()` 原本 `c.contains("settings ")` 为真，于是 settings 同时受
+`heavySemaphore` 和被 `psiHot()` 熔断两层限制。设备常态内存吃紧
+（MemAvailable 常 <900MB、PSI some avg10 >25），熔断频繁打开，直接 `return -1 to ""`
+连执行都不执行。
+
+真机证据（12:03:49）：
+```
+[ShellExecutor] 熔断保护中（冷却=false 内存压力高=true）：拒绝重命令
+（累计跳过 201 条），cmd=settings get secure enabled_accessibility_services
+```
+后果：`tether_offload_disabled` 被改成 1 之后花 **25 秒**才恢复成 0
+（HIGH 档配的是 10s），6 项 global 一次性全部 WARN，周期锁定形同虚设。
+
+修法：`isHeavyCommand()` 首行 `if (c.startsWith("settings ")) return false`，
+并从 `HEAVY_PREFIXES` 移除 `"settings "`。依据：settings get/put 实测 50~100ms
+（`settings put system` 56ms），不像 dumpsys 在 system_server 悬停数秒，不占 Binder 池。
+
+### 真机验收（2026-12-04 12:08，dex `5abb094a`）
+
+同时扰动 6 项 global + locked_apps 后逐 2s 采样：
+
+```
+扰动后            offload=1 saver=1 always=0 throttle=1 timeout=1 wifi6=0 lockedLen=3
++4s               offload=0                                          ← HIGH 4s 恢复
++6s                        throttle=0 timeout=0
++11s              saver=0 always=1
++13s                                                              lockedLen=3800
++27s（稳定）      all correct
+```
+
+日志：`[HIGH] global/tether_offload_disabled: 1 -> 0（回写锁定）`，
+同窗口 `SettingsLock 回写失败` **0 条**、`熔断拦截 settings` **0 条**（修复前 25s + 6 条 WARN）。
+
+`kill -9` 自愈：6 秒拉起新实例，45s 后 7 项全部自动归位，单实例。
+
+### 不要动的地方
+
+- `lightSemaphore` / `heavySemaphore` 的 `MAX_CONCURRENT` 均保持 1。
+- `tcp_notsent_lowat` 实测 `4294967295`（远大于目标 524288），`applyAtLeast()`
+  正确地不写入 —— 这是设计意图（换机不被模块拉低），**不是缺陷**。
+- `locked_apps` 文件在 `nsenter -t 1 -m --` 下才可见（ksu shell 的 mount namespace
+  被存储隔离层遮蔽，直接 `ls` 得到 MISSING 是假阴性）。
+- 146（实际锁定包数）与 76（CORE 合并名单）是不同口径，不是矛盾。

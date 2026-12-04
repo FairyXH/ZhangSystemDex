@@ -3305,3 +3305,88 @@ ShellExecutor 用 `ProcessBuilder("/system/bin/sh", "-c", cmd)`，值会被 shel
 - `locked_apps` 文件在 `nsenter -t 1 -m --` 下才可见（ksu shell 的 mount namespace
   被存储隔离层遮蔽，直接 `ls` 得到 MISSING 是假阴性）。
 - 146（实际锁定包数）与 76（CORE 合并名单）是不同口径，不是矛盾。
+
+### 全量审计：消除剩余「只写一次」路径（2026-12-04）
+
+用户硬要求：**「所有功能必须周期覆盖，没有任何例外」**。周期入口唯一 =
+`DaemonLoop.tick()`（`onStart()` 只跑一次）。
+
+审计工具：写了一个 Kotlin 调用图可达性分析器（纯文本大括号配平 + bare/
+qualified call 双解析 + 跨文件同名解析），从所有 `tick()` 与 `onStart()` 各做
+一次 BFS，逐个判定每个外部状态写入点是否在 tick 闭包内。
+结果：86 文件 / 976 函数节点 / **67 个写入点** / tick 可达 811 节点。
+
+#### 揪出并修掉的三个真漏洞
+
+**① `NetTurboModule.applyProperties()` / `applySettings()` 只在 onStart**
+
+`persist.vendor.wifi.power_save` 等属性 + 6 项 global 设置，原本只有 `onStart()`
+一次入口。`onStart` 抛异常或 `SettingsLock` entries 未登记时就永远不再重试。
+
+更隐蔽的一层：`SettingsLock.tick()` 只能纠正「**已登记**」的条目，而登记发生在
+`applySettings()` 的 `set()` 里。所以只要那次 onStart 没跑到，tick 全跑也无从纠正 ——
+这是「看起来接了周期、实际仍是只写一次」的典型形态。
+
+修法：`tick()` 里也调 `applyProperties()` + `applySettings()`。
+- `applyProperty()` 内部先读后比，值相同直接 return，**零 fork**；
+- `applySettings()` 里加了 `if (SettingsLock.wanted(ns,key) == value) continue`，
+  已登记且期望未变就跳过，避免每 10s 白 fork 6 次 `settings put`。
+`onStart` 的调用保留，作为冷启动快速通道（注释已标明「不是唯一入口」）。
+
+**② `PowerManagerModule.tick()` 用 `lockedAppsRegistered` 门控 `SettingsLock.tick()`**
+
+```kotlin
+runCatching { if (lockedAppsRegistered) { SettingsLock.tick() } }   // 原代码
+```
+`lockedAppsRegistered` 只在启动线程 `writeLockedApps()` 成功后置位。一旦那次启动
+线程失败（`applyDozeList()` 长期占 Binder 池时很常见），标志永远 false，
+`SettingsLock.tick()` 永远不跑 → 多任务锁退化成只写一次。
+
+修法：未登记就先补登记，且无论登记与否 tick 每轮都调：
+```kotlin
+runCatching {
+    if (!lockedAppsRegistered && ctx.config.switch("locked_apps_enable")) applyLockedApps()
+}
+runCatching { SettingsLock.tick() }
+```
+
+**③ `SelfTest` 探针留下永久脏键**
+
+`SettingsUtils.putGlobal("zhang_selftest", "1")` → 读 → 写回 `"0"`，执行完会在
+global 命名空间永久留一个 `zhang_selftest=0`。
+修法：新增 `SettingsUtils.deleteGlobal()`（`settings delete` 走 shell，回读 null 判成功），
+探针改成写→读→删，校验 `write==1 && purge==true`。真机回读已确认为 `null`。
+
+#### 判为误报 / 不需要处理的（已逐个核实）
+
+| 位置 | 判定 |
+|---|---|
+| `NetTurboModule` `applyAtLeast(` / `applyProperty(` | 正则命中**函数定义**本身，非调用点 |
+| `SettingsUtils.shq` 内的 `Settings.Global.putString` | ContentResolver 分支，被 `putGlobal` 调用 |
+| `NotificationGrant.writeListeners` | 只被 `revoke` / `cleanInvalid` 调，均为 HTTP 手动操作 |
+| `AppManagerModule.testVendorPermissionDatabaseWriteRead` | 只被 `DebugMenu` / `SelfTest` 调，测试代码 |
+
+`KeepAliveModules.tick()` 里的 `AccessibilityGrant.enable()` / `NotificationGrant.grant()`
+本就在周期路径，无需改动。`MiuiTuningModule.applyAll()` 由 `SystemTuningModule.heavyTick()`
+调用（跨文件），分析器第一版因跨文件解析缺陷误报，修正后确认周期可达。
+
+#### 真机验收（dex `363fdca9` / 2975056 字节）
+
+```
+重启后 7 项全部归位：offload=0 wifi6=1 throttle=0 always=1 saver=0 timeout=0 lockedLen=3800
+外部清空 locked_apps → +16s 自动恢复 3800
+日志：
+  [SettingsLock] [NORMAL] system/locked_apps: [] -> [{...}]（回写锁定）
+  [NetTurbo] 设置回写锁定：修正 1 项
+回写失败 0 条 / 熔断拦截 0 条 / daemon 单实例 pid 29908
+zhang_selftest 残留检查 = null
+```
+
+#### 审计方法的局限（下次复用要知道）
+
+- 纯文本解析，按函数名跨文件合并；同名重载会混淆，结论需人工复核。
+- 只覆盖 `SettingsUtils.put*` / `Settings.*.putString` / `SettingsLock.set` /
+  `PropUtils.set` / `applyProperty` / `applyAtLeast` / `SqliteUtils.*` 这几类；
+  新增写入 API 时必须同步扩充 `PATTERNS`。
+- “周期可达” ≠ “周期真的会写”：`SettingsLock` 这种「登记 + 节流回写」的模式，
+  必须确认登记点也在 tick 闭包内，否则是假周期。**这是本次最重要的教训。**

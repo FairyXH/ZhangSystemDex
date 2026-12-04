@@ -292,6 +292,9 @@ class HttpBackend(
             "/api/hmspush/whitelist/set" -> apiHmspushWhitelistSet(method, body)
             "/api/hmspush/removed/clear" -> apiHmspushRemovedClear(method)
             "/api/hmspush/removed/restore" -> apiHmspushRemovedRestore(method, body)
+            // ===== 自读自检 =====
+            "/api/selftest" -> apiSelfTest(method, query)
+            "/api/selftest/run" -> apiSelfTestRun(method)
             "/api/tricky/status" -> apiTrickyStatus()
             "/api/tricky/sync" -> apiTrickySync(method)
             else -> jsonError("未知接口: $path")
@@ -2759,4 +2762,80 @@ class HttpBackend(
             return null
         }
     }
+
+    // ======================================================================
+    // 自读自检
+    // ======================================================================
+
+    /**
+     * GET /api/selftest —— 返回最近一次抽检快照（不触发新的检查）。
+     * GET /api/selftest?detail=1 —— 附带每条检查明细。
+     */
+    private fun apiSelfTest(method: String, query: Map<String, String>): String {
+        val snap = SelfCheck.last
+        val detail = query["detail"] == "1"
+        val sb = StringBuilder()
+        sb.append("{")
+        if (snap == null) {
+            sb.append("\"ok\":true,\"hasResult\":false,")
+            sb.append("\"level\":0,\"verdict\":\"未抽检\",\"score\":0,")
+            sb.append("\"passed\":0,\"warned\":0,\"failed\":0,\"skipped\":0,\"total\":0,\"coverage\":0,")
+            sb.append("\"lastRunMs\":0,\"lastError\":").append(quoteJson(SelfCheck.lastError))
+            sb.append("}")
+            return jsonOk(sb.toString())
+        }
+        sb.append("\"ok\":true,\"hasResult\":true,")
+        sb.append("\"level\":").append(snap.level()).append(",")
+        sb.append("\"verdict\":").append(quoteJson(snap.verdict())).append(",")
+        sb.append("\"score\":").append(snap.score).append(",")
+        sb.append("\"passed\":").append(snap.passed).append(",")
+        sb.append("\"warned\":").append(snap.warned).append(",")
+        sb.append("\"failed\":").append(snap.failed).append(",")
+        sb.append("\"skipped\":").append(snap.skipped).append(",")
+        sb.append("\"total\":").append(snap.total).append(",")
+        sb.append("\"scored\":").append(snap.scored).append(",")
+        sb.append("\"coverage\":").append(snap.coverage).append(",")
+        sb.append("\"elapsedMs\":").append(snap.elapsedMs).append(",")
+        sb.append("\"lastRunMs\":").append(snap.ts).append(",")
+        sb.append("\"lastError\":").append(quoteJson(SelfCheck.lastError))
+        if (detail) {
+            sb.append(",\"items\":[")
+            snap.items.forEachIndexed { i, it ->
+                if (i > 0) sb.append(",")
+                sb.append("{")
+                sb.append("\"id\":").append(quoteJson(it.id)).append(",")
+                sb.append("\"group\":").append(quoteJson(it.group)).append(",")
+                sb.append("\"label\":").append(quoteJson(it.label)).append(",")
+                sb.append("\"status\":").append(quoteJson(it.status.name)).append(",")
+                sb.append("\"expect\":").append(quoteJson(it.expect)).append(",")
+                sb.append("\"actual\":").append(quoteJson(it.actual)).append(",")
+                sb.append("\"detail\":").append(quoteJson(it.detail))
+                sb.append("}")
+            }
+            sb.append("]")
+        }
+        sb.append("}")
+        return jsonOk(sb.toString())
+    }
+
+    /** POST /api/selftest/run —— 立即触发一次抽检（调试用）。 */
+    private fun apiSelfTestRun(method: String): String {
+        if (method != "POST") return jsonError("需要 POST")
+        return try {
+            val snap = SelfCheck.runOnce(ctx)
+            val sb = StringBuilder()
+            sb.append("{\"ok\":true,\"score\":").append(snap.score)
+            sb.append(",\"passed\":").append(snap.passed)
+            sb.append(",\"warned\":").append(snap.warned)
+            sb.append(",\"failed\":").append(snap.failed)
+            sb.append(",\"skipped\":").append(snap.skipped)
+            sb.append(",\"coverage\":").append(snap.coverage)
+            sb.append(",\"verdict\":").append(quoteJson(snap.verdict()))
+            sb.append("}")
+            jsonOk(sb.toString())
+        } catch (t: Throwable) {
+            jsonError("抽检失败: " + (t.message ?: t.javaClass.simpleName))
+        }
+    }
+
 }

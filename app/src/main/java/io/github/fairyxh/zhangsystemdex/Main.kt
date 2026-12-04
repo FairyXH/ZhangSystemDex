@@ -31,6 +31,7 @@ import io.github.fairyxh.zhangsystemdex.modules.MiuiTuningModule
 import io.github.fairyxh.zhangsystemdex.modules.NetworkModule
 import io.github.fairyxh.zhangsystemdex.modules.NetTurboModule
 import io.github.fairyxh.zhangsystemdex.modules.OnlineRuleModule
+import io.github.fairyxh.zhangsystemdex.modules.SelfCheckModule
 import io.github.fairyxh.zhangsystemdex.modules.PerformanceModule
 import io.github.fairyxh.zhangsystemdex.modules.PowerManagerModule
 import io.github.fairyxh.zhangsystemdex.modules.ServerModeModule
@@ -439,6 +440,14 @@ object Main {
                 label = "在线规则订阅", desc = "定期拉取规则直链（多套），合并进清理规则",
             ) {
                 OnlineRuleModule(ctx)
+            },
+            // 自读自检：把模块「写入的意图」与「系统实际值」逐条比对，默认常开。
+            // 它不 depend 任何业务开关——业务关掉时对应项会判为 SKIP 而不是消失。
+            ModuleEntry(
+                "selftest", { sw.switch("selftest_enable") },
+                label = "自读自检", desc = "每 30s 校验模块写入值与系统实际值是否一致",
+            ) {
+                SelfCheckModule(ctx)
             },
         )
 

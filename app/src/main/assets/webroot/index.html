@@ -2133,6 +2133,256 @@ input[type="number"]{ -moz-appearance:textfield; }
   .main{ max-width:none; padding:0; }
   .c-list{ box-shadow:none; border-color:#ccc; }
 }
+/* ===== 06-selfcheck.css ===== */
+/* ==================================================================
+ * 自检模块（Self-Check）
+ * ------------------------------------------------------------------
+ * 交互：
+ *   概览页最上方一个小卡片 → 显示灯 + 得分 + 一句话结论
+ *   点击展开 → 按分组列出每项检查，再点单项 → 显示期望/实际原始值
+ * ================================================================== */
+
+/* ---------- 顶部小卡片 ---------- */
+.selfcheck{
+  display:flex;
+  align-items:center;
+  gap:var(--sp-3);
+  width:100%;
+  min-height:var(--hit);
+  padding:var(--sp-3) var(--sp-4);
+  margin-bottom:var(--sp-6);
+  background:var(--s-surface);
+  border:1px solid var(--b-line);
+  border-radius:var(--r-lg);
+  box-shadow:var(--e-1);
+  text-align:start;
+  cursor:pointer;
+  transition:border-color var(--d-fast) var(--ease),
+             box-shadow var(--d-fast) var(--ease),
+             transform var(--d-fast) var(--ease);
+  min-width:0;
+}
+.selfcheck:hover{ box-shadow:var(--e-2); }
+.selfcheck:active{ transform:scale(.995); }
+@media (min-width:1024px){ .selfcheck{ padding:var(--sp-4) var(--sp-5); } }
+
+.selfcheck__lamp{
+  flex:0 0 auto;
+  width:34px; height:34px;
+  border-radius:50%;
+  display:grid; place-items:center;
+  font-size:15px;
+  line-height:1;
+  background:var(--s-inset);
+  transition:background var(--d-normal) var(--ease);
+}
+.selfcheck__lamp--ok{ background:var(--c-ok-weak); }
+.selfcheck__lamp--warn{ background:var(--c-warn-weak); }
+.selfcheck__lamp--err{ background:var(--c-err-weak); }
+
+.selfcheck__body{ flex:1 1 auto; min-width:0; }
+.selfcheck__title{
+  display:flex;
+  align-items:baseline;
+  gap:var(--sp-2);
+  flex-wrap:wrap;
+  min-width:0;
+}
+.selfcheck__name{
+  font-size:var(--fs-base);
+  font-weight:var(--fw-semi);
+  line-height:var(--lh-snug);
+}
+.selfcheck__score{
+  font-family:var(--f-mono);
+  font-variant-numeric:tabular-nums;
+  font-size:var(--fs-sm);
+  color:var(--t-tertiary);
+  white-space:nowrap;
+}
+.selfcheck__verdict{
+  font-size:var(--fs-xs);
+  color:var(--t-tertiary);
+  line-height:var(--lh-snug);
+  margin-top:2px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.selfcheck__verdict--warn{ color:var(--c-warn); }
+.selfcheck__verdict--err{ color:var(--c-err); }
+
+.selfcheck__chev{
+  flex:0 0 auto;
+  color:var(--t-tertiary);
+  transition:transform var(--d-normal) var(--ease);
+}
+.selfcheck[aria-expanded="true"] .selfcheck__chev{ transform:rotate(90deg); }
+
+/* 底部细进度条：通过率可视化，不额外占文字 */
+.selfcheck__bar{
+  height:3px;
+  border-radius:var(--r-pill);
+  background:var(--s-inset);
+  overflow:hidden;
+  margin-top:var(--sp-2);
+}
+.selfcheck__bar > i{
+  display:block;
+  height:100%;
+  width:0;
+  border-radius:inherit;
+  background:var(--c-ok);
+  transition:width var(--d-slow) var(--ease), background var(--d-normal) var(--ease);
+}
+.selfcheck__bar > i.is-warn{ background:var(--c-warn); }
+.selfcheck__bar > i.is-err{ background:var(--c-err); }
+
+/* ---------- 展开区 ---------- */
+.selfcheck__detail{
+  margin-top:calc(var(--sp-6) * -1 + var(--sp-2));
+  margin-bottom:var(--sp-6);
+  border:1px solid var(--b-line);
+  border-top:0;
+  border-radius:0 0 var(--r-lg) var(--r-lg);
+  background:var(--s-surface);
+  overflow:hidden;
+}
+.selfcheck__detail[hidden]{ display:none; }
+
+/* 分组头 */
+.sc-group + .sc-group{ border-top:1px solid var(--b-line); }
+.sc-group__head{
+  display:flex;
+  align-items:center;
+  gap:var(--sp-2);
+  padding:var(--sp-3) var(--sp-4);
+  background:var(--s-raised);
+  min-width:0;
+}
+.sc-group__name{
+  font-size:var(--fs-sm);
+  font-weight:var(--fw-semi);
+  color:var(--t-secondary);
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.sc-group__meta{
+  margin-inline-start:auto;
+  font-family:var(--f-mono);
+  font-size:var(--fs-2xs);
+  color:var(--t-tertiary);
+  white-space:nowrap;
+}
+
+/* 单项：可点击展开判定依据 */
+.sc-item{
+  display:block;
+  width:100%;
+  text-align:start;
+  padding:0;
+  border:0;
+  background:transparent;
+  cursor:pointer;
+}
+.sc-item + .sc-item{ border-top:1px solid var(--b-sep); }
+
+.sc-item__row{
+  display:flex;
+  align-items:center;
+  gap:var(--sp-3);
+  padding:var(--sp-3) var(--sp-4);
+  min-width:0;
+  min-height:var(--hit);
+}
+.sc-item:hover .sc-item__row{ background:var(--s-raised); }
+
+.sc-item__dot{
+  flex:0 0 auto;
+  width:8px; height:8px;
+  border-radius:50%;
+  background:var(--t-disabled);
+}
+.sc-item__dot--ok{ background:var(--c-ok); }
+.sc-item__dot--warn{ background:var(--c-warn); }
+.sc-item__dot--err{ background:var(--c-err); }
+
+.sc-item__label{
+  flex:1 1 auto;
+  min-width:0;
+  font-size:var(--fs-md);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.sc-item__brief{
+  flex:0 0 auto;
+  max-width:45%;
+  font-family:var(--f-mono);
+  font-size:var(--fs-2xs);
+  color:var(--t-tertiary);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.sc-item__chev{
+  flex:0 0 auto;
+  color:var(--t-disabled);
+  transition:transform var(--d-fast) var(--ease);
+}
+.sc-item[aria-expanded="true"] .sc-item__chev{ transform:rotate(90deg); }
+
+/* 判定依据：原始读回值 */
+.sc-item__proof{
+  padding:0 var(--sp-4) var(--sp-3);
+  display:grid;
+  gap:6px;
+  min-width:0;
+}
+.sc-item__proof[hidden]{ display:none; }
+.sc-proof{
+  display:grid;
+  grid-template-columns:64px minmax(0, 1fr);
+  gap:var(--sp-2);
+  min-width:0;
+}
+.sc-proof__k{
+  font-size:var(--fs-2xs);
+  color:var(--t-tertiary);
+  line-height:var(--lh-base);
+  padding-top:1px;
+}
+.sc-proof__v{
+  font-family:var(--f-mono);
+  font-size:var(--fs-2xs);
+  line-height:var(--lh-base);
+  color:var(--t-secondary);
+  overflow-wrap:anywhere;
+  min-width:0;
+}
+.sc-proof__v--err{ color:var(--c-err); }
+.sc-item__hint{
+  font-size:var(--fs-2xs);
+  color:var(--t-tertiary);
+  line-height:var(--lh-base);
+  overflow-wrap:anywhere;
+}
+
+/* 明细里的空态 */
+.sc-empty{
+  padding:var(--sp-5) var(--sp-4);
+  text-align:center;
+  color:var(--t-tertiary);
+  font-size:var(--fs-sm);
+}
+
+/* 手机端：明细缩进收紧 */
+@media (max-width:639px){
+  .sc-item__brief{ max-width:38%; }
+  .sc-proof{ grid-template-columns:56px minmax(0, 1fr); }
+}
 </style>
 </head>
 <body>
@@ -2221,6 +2471,25 @@ input[type="number"]{ -moz-appearance:textfield; }
          TAB 1 · 概览
          ============================================================ -->
     <section class="pane is-active" id="pane-home" role="tabpanel" aria-labelledby="tab-home">
+
+      <!-- ===== 自读自检（默认收起，点击展开明细）===== -->
+      <button class="selfcheck" id="selfCheck" type="button"
+              aria-expanded="false" aria-controls="selfCheckDetail">
+        <span class="selfcheck__lamp" id="scLamp" aria-hidden="true">⚪</span>
+        <span class="selfcheck__body">
+          <span class="selfcheck__title">
+            <span class="selfcheck__name">自读自检</span>
+            <span class="selfcheck__score" id="scScore">—</span>
+          </span>
+          <span class="selfcheck__verdict" id="scVerdict">等待首次抽检…</span>
+          <span class="selfcheck__bar"><i id="scBar"></i></span>
+        </span>
+        <svg class="ico selfcheck__chev" style="width:16px;height:16px"><use href="#i-chevron-right"/></svg>
+      </button>
+
+      <div class="selfcheck__detail" id="selfCheckDetail" hidden>
+        <div id="scGroups"><div class="sc-empty">正在读取…</div></div>
+      </div>
 
       <!-- 实时总览 -->
       <section class="c-section">
@@ -3524,6 +3793,198 @@ function badge(text, kind){
   return el("span", "c-badge" + (kind ? " c-badge--" + kind : ""), text);
 }
 
+
+/* ------------------------------------------------------------------ *
+ * 自读自检（概览页顶部卡片）
+ * ------------------------------------------------------------------ *
+ * 数据源：GET /api/selftest?detail=1
+ *   - 后端由 SelfCheck.kt 周期（30s）写入，本函数只负责渲染
+ *   - 不做任何"美化"：分数、结论、判定依据都是后端原样返回的
+ * ------------------------------------------------------------------ */
+const SC_STATE = { open: false, detail: false, data: null, loadedAt: 0 };
+let SC_TIMER = null;
+
+const SC_STATUS_TEXT = { PASS: "通过", WARN: "偏差", FAIL: "失败", SKIP: "跳过" };
+
+function scStatusClass(st){
+  if (st === "PASS") return "ok";
+  if (st === "WARN") return "warn";
+  if (st === "FAIL") return "err";
+  return "";
+}
+function scLampOf(level){
+  if (level === 1) return { ch: "\uD83D\uDFE2", cls: "ok" };
+  if (level === 2) return { ch: "\uD83D\uDFE1", cls: "warn" };
+  if (level === 3) return { ch: "\uD83D\uDD34", cls: "err" };
+  return { ch: "\u26AA", cls: "" };
+}
+
+/** 渲染顶部卡片（简略信息）。 */
+function renderSelfCheckCard(d){
+  const lampEl = $("#scLamp");
+  const scoreEl = $("#scScore");
+  const verdictEl = $("#scVerdict");
+  const bar = $("#scBar");
+  if (!lampEl || !scoreEl || !verdictEl || !bar) return;
+
+  if (!d || !d.hasResult){
+    // 初始状态：明确写"未抽检"，绝不编造通过率
+    lampEl.textContent = "\u26AA";
+    lampEl.className = "selfcheck__lamp";
+    scoreEl.textContent = "—";
+    verdictEl.textContent = d && d.lastError ? ("抽检异常：" + d.lastError) : "等待首次抽检…";
+    verdictEl.className = "selfcheck__verdict";
+    bar.style.width = "0%";
+    bar.className = "";
+    return;
+  }
+
+  const lamp = scLampOf(d.level);
+  lampEl.textContent = lamp.ch;
+  lampEl.className = "selfcheck__lamp" + (lamp.cls ? " selfcheck__lamp--" + lamp.cls : "");
+
+  // 覆盖率单独露出：只报「31/31 100%」会掩盖还有 6 项没验证的事实
+  scoreEl.textContent = d.passed + "/" + d.scored + " · " + d.score + "%"
+    + (typeof d.coverage === "number" ? " · 覆盖 " + d.coverage + "%" : "");
+  // verdict 里已经写了「N 项未验证」，这里不再重复拼「跳过」
+  verdictEl.textContent = d.verdict;
+  verdictEl.className = "selfcheck__verdict"
+    + (d.level === 3 ? " selfcheck__verdict--err" : (d.level === 2 ? " selfcheck__verdict--warn" : ""));
+
+  const pct = d.scored > 0 ? Math.round(d.passed * 100 / d.scored) : 0;
+  bar.style.width = pct + "%";
+  bar.className = d.level === 3 ? "is-err" : (d.level === 2 ? "is-warn" : "");
+}
+
+/** 渲染明细：按分组聚合，单项可展开看判定依据。 */
+function renderSelfCheckDetail(d){
+  const host = $("#scGroups");
+  if (!host) return;
+  host.innerHTML = "";
+
+  if (!d || !d.hasResult){
+    host.appendChild(emptyState("尚未完成首次抽检", "i-clock"));
+    return;
+  }
+  const items = d.items || [];
+  if (!items.length){
+    host.appendChild(emptyState("本轮没有可执行的检查项", "i-info"));
+    return;
+  }
+
+  // 按 group 聚合，保持后端顺序
+  const order = [];
+  const byGroup = {};
+  items.forEach(function(it){
+    if (!byGroup[it.group]){ byGroup[it.group] = []; order.push(it.group); }
+    byGroup[it.group].push(it);
+  });
+
+  order.forEach(function(g){
+    const list = byGroup[g];
+    const sec = el("div", "sc-group");
+
+    const head = el("div", "sc-group__head");
+    head.appendChild(el("span", "sc-group__name", g));
+    const p = list.filter(function(x){ return x.status === "PASS"; }).length;
+    const f = list.filter(function(x){ return x.status === "FAIL"; }).length;
+    const w = list.filter(function(x){ return x.status === "WARN"; }).length;
+    const meta = el("span", "sc-group__meta",
+      p + "/" + (list.length - list.filter(function(x){ return x.status === "SKIP"; }).length)
+      + (f ? " · 失败 " + f : "") + (w ? " · 偏差 " + w : ""));
+    head.appendChild(meta);
+    sec.appendChild(head);
+
+    list.forEach(function(it){
+      const btn = el("button", "sc-item");
+      btn.type = "button";
+      btn.setAttribute("aria-expanded", "false");
+
+      const row = el("div", "sc-item__row");
+      const dot = el("span", "sc-item__dot");
+      const cls = scStatusClass(it.status);
+      if (cls) dot.classList.add("sc-item__dot--" + cls);
+      row.appendChild(dot);
+      row.appendChild(el("span", "sc-item__label", it.label || it.id));
+      row.appendChild(el("span", "sc-item__brief", it.actual || ""));
+      const chev = svgIcon("i-chevron-right", 14);
+      chev.classList.add("sc-item__chev");
+      row.appendChild(chev);
+      btn.appendChild(row);
+
+      // 判定依据：原始读回值，逐项列出
+      const proof = el("div", "sc-item__proof");
+      proof.hidden = true;
+      const addProof = function(k, v, isErr){
+        const line = el("div", "sc-proof");
+        line.appendChild(el("span", "sc-proof__k", k));
+        const vv = el("span", "sc-proof__v" + (isErr ? " sc-proof__v--err" : ""), v);
+        line.appendChild(vv);
+        proof.appendChild(line);
+      };
+      addProof("结论", SC_STATUS_TEXT[it.status] || it.status, it.status === "FAIL");
+      addProof("期望", it.expect || "—");
+      addProof("实际", it.actual || "—", it.status === "FAIL");
+      if (it.detail) addProof("说明", it.detail);
+      addProof("分组", it.group || "—");
+      btn.appendChild(proof);
+
+      btn.onclick = function(){
+        const open = btn.getAttribute("aria-expanded") === "true";
+        btn.setAttribute("aria-expanded", open ? "false" : "true");
+        proof.hidden = open;
+      };
+
+      sec.appendChild(btn);
+    });
+
+    host.appendChild(sec);
+  });
+}
+
+/** 拉取自检数据。detail=true 时同时拿明细。 */
+async function refreshSelfCheck(forceDetail){
+  try{
+    const wantDetail = forceDetail || SC_STATE.open;
+    const d = await api("/api/selftest" + (wantDetail ? "?detail=1" : ""));
+    SC_STATE.data = d;
+    SC_STATE.loadedAt = Date.now();
+    SC_STATE.detail = !!wantDetail;
+    renderSelfCheckCard(d);
+    if (wantDetail) renderSelfCheckDetail(d);
+  }catch(e){
+    // 后端未就绪时不编造数据，只显示真实错误
+    const verdictEl = $("#scVerdict");
+    if (verdictEl){
+      verdictEl.textContent = "无法读取自检结果：" + (e && e.message ? e.message : e);
+      verdictEl.className = "selfcheck__verdict selfcheck__verdict--err";
+    }
+  }
+}
+
+function initSelfCheck(){
+  const card = $("#selfCheck");
+  const detail = $("#selfCheckDetail");
+  if (!card || !detail) return;
+
+  card.onclick = function(){
+    SC_STATE.open = !SC_STATE.open;
+    card.setAttribute("aria-expanded", SC_STATE.open ? "true" : "false");
+    detail.hidden = !SC_STATE.open;
+    if (SC_STATE.open) refreshSelfCheck(true);
+  };
+
+  // 首次立即拉一次（只要摘要），之后每 30s 刷新一次
+  refreshSelfCheck(false);
+  if (SC_TIMER) clearInterval(SC_TIMER);
+  SC_TIMER = setInterval(function(){
+    if (document.hidden) return;
+    const pane = $("#pane-home");
+    if (!pane || !pane.classList.contains("is-active")) return;
+    refreshSelfCheck(false);
+  }, 30000);
+}
+
 function esc(s){ return String(s).replace(/\x26/g,"\x26amp;").replace(/</g,"\x26lt;").replace(/>/g,"\x26gt;").replace(/\u0022/g,"\x26quot;"); }
 
 /* ------------------------------------------------------------------ *
@@ -3695,8 +4156,6 @@ function updatePortPid(r){
   const pid  = (r && r.pid)  ? r.pid  : "—";
   const p = $("#ovPort"); if (p) p.textContent = String(port);
   const d = $("#ovPid");  if (d) d.textContent = String(pid);
-  const legacy = $("#ovPortPid");
-  if (legacy) legacy.textContent = "端口 " + port + " · PID " + pid;
 }
 function renderEmptyHome(){
   const el = $("#ovBackend");
@@ -5754,6 +6213,9 @@ function bind(){
     const tb = $("#navbar");
     if (tb) tb.classList.toggle("is-scrolled", window.scrollY > 4);
   }, { passive:true });
+
+  // 自读自检卡片
+  initSelfCheck();
 }
 
 document.addEventListener("DOMContentLoaded", ()=>{

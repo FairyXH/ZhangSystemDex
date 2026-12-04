@@ -592,11 +592,14 @@ class ConfigManager(private val modDir: String) {
             "rubbish_rule_apk_scan_private",
             "rubbish_rule_dup_wechat_tpc",
             "rubbish_rule_junk_media_apps",
-            "rubbish_rule_system_bcc_csv"
+            "rubbish_rule_system_bcc_csv",
+            "selftest_enable",
         )
 
         /** Ordered switch descriptions (key -> Chinese description). */
         val SWITCH_DESCRIPTIONS: Map<String, String> = linkedMapOf(
+            "selftest_enable" to "自读自检：每 30s 把模块写入值与系统实际值比对，只读不产生副作用（默认开启）",
+            "selftest_interval_seconds" to "自检抽检周期（秒，10~3600，默认 30）",
             "doze_enable" to "Doze 处理：电池优化白名单维护与夜间强制 Doze（模块内置应用始终加入白名单，不受此开关控制）",
             "hma_config_enable" to "HideMyAppList 模板列表自动写入（含 Xposed 模块扫描）",
             "game_pause_enable" to "游戏在前台时暂停其他功能",

@@ -28,6 +28,8 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
     private var awake = false
     /** 上次尝试应用亮屏 Doze 策略的时间（配合 [AWARE_IDLE_COOLDOWN_MS] 防重放）。 */
     @Volatile private var lastAwakeIdleMs = 0L
+    /** 上次 Doze 白名单周期审计的时间（见 [ensureDozeWhitelist]）。 */
+    @Volatile private var lastDozeAuditMs = 0L
     private val requiredDozePackages = setOf("com.remoteenv.collector","org.localsend.localsend_app")
 
     override fun onStart() {
@@ -83,6 +85,14 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
          * 导致 WebUI 无响应。取值 30min：Doze 策略本身不需要秒级收敛。
          */
         private const val AWARE_IDLE_COOLDOWN_MS = 30L * 60L * 1000L
+
+        /**
+         * Doze 白名单周期审计间隔（毫秒）。
+         *
+         * 10 分钟：与 [SettingsLock.Tier.LOW] 同档——白名单是静态偏好，
+         * 漂移几分钟不影响主流程，但必须有周期补偿兜住开机那轮的失败。
+         */
+        private const val DOZE_AUDIT_INTERVAL_MS = 10L * 60L * 1000L
     }
 
     /** 内置应用（system/app/）中**启用内置守护**的部分，来源见 [BuiltinConfig]。 */
@@ -138,10 +148,79 @@ class PowerManagerModule(ctx: DexContext) : DaemonLoop(ctx, 60_000L) {
             if (fixed > 0) Logger.i(name, "设置回写锁定：修正 $fixed 项")
         }
 
+        // Doze 白名单周期审计：只补「内置 ∪ 必需」中已安装且缺失的包，不删不改其他条目。
+        runCatching { ensureDozeWhitelist() }
+
         if (ctx.config.switch("doze_enable")) {
             nightlyDoze()
         }
     }
+
+    /**
+     * Doze 白名单周期审计（**只加不删**）。
+     *
+     * ## 为什么必须有（2026-12-08 真机事故）
+     *
+     * 刷入含 `com.clipbridge.app` 的 dex 并重启后，该包没有出现在
+     * `dumpsys deviceidle whitelist` 里，而同轮 OOM / HMA / 多任务锁都已写入。
+     * 根因不是名单没生效，而是 [applyDozeList] 只在 `onStart` 后 20 秒执行
+     * **一次**：那一轮若 `dumpsys` 读取失败（开机 Binder 高峰下实测返回 null，
+     * 函数直接 return）或某个包写入失败，没有任何重试路径，只能等下一次
+     * 灭屏 heavyTick。老包早已在白名单里（deviceidle 白名单跨重启持久化），
+     * 所以只有**新加的包**会暴露成缺口。
+     *
+     * 用户口径「所有设置类都必须周期回写」同样适用于这里。按 10 分钟粒度
+     * 读一次白名单，只对「已安装 + 属于生效内置名单或必需包 + 当前缺失」
+     * 的条目补写；**绝不删除**系统或用户自行添加的条目。
+     */
+    private fun ensureDozeWhitelist() {
+        val now = System.currentTimeMillis()
+        if (now - lastDozeAuditMs < DOZE_AUDIT_INTERVAL_MS) return
+        lastDozeAuditMs = now
+
+        val installed = installedPackages() ?: return
+        val out = ShellExecutor.run("dumpsys deviceidle whitelist", 15000L) ?: return
+        if (out.isBlank()) return // 读不到就当「无法判定」，跳过本轮，绝不据此补写
+
+        val present = HashSet<String>()
+        for (line in out.lineSequence()) {
+            // 本 ROM 的行格式为 `user,<pkg>,<uid>`；也有 `system,<pkg>` 两段式。
+            // 注意不能用 lastIndexOf(',')——那样取到的是 uid 不是包名。
+            val rest = line.substringAfter(',', "")
+            val pkg = rest.substringBefore(',').trim()
+            if (pkg.isNotEmpty()) present.add(pkg)
+        }
+        if (present.isEmpty()) return
+
+        val wanted = LinkedHashSet<String>()
+        wanted.addAll(requiredDozePackages)
+        wanted.addAll(BuiltinPackages.effectiveAll(ctx.config.rootDir))
+
+        var added = 0
+        for (pkg in wanted) {
+            if (pkg in present) continue
+            if (pkg !in installed) continue
+            FrameworkOps.addPowerSaveWhitelist(pkg)
+            added++
+            if (added % 8 == 0) try { Thread.sleep(60) } catch (_: InterruptedException) { return }
+        }
+        if (added > 0) Logger.i(name, "Doze 白名单周期补偿：补入 $added 个包（目标 ${wanted.size}）")
+    }
+
+    /**
+     * 已安装包集合，直读 `/data/system/packages.list`。
+     *
+     * 不用 `pm list packages`：daemon 刚启动时可能返回空串，被当成
+     * 「没有已安装包」会让审计静默失效。读不到返回 null 表示无法判定。
+     */
+    private fun installedPackages(): Set<String>? = try {
+        val f = File("/data/system/packages.list")
+        if (!f.exists() || !f.canRead()) null
+        else f.readLines().asSequence()
+            .map { it.substringBefore(' ').trim() }
+            .filter { it.isNotEmpty() }
+            .toHashSet()
+    } catch (_: Throwable) { null }
 
     /** White-list maintenance, replacing DozeListChange.sh. */
     fun applyDozeList(xposedModules: List<String> = emptyList()) {

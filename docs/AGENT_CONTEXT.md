@@ -3390,3 +3390,41 @@ zhang_selftest 残留检查 = null
   新增写入 API 时必须同步扩充 `PATTERNS`。
 - “周期可达” ≠ “周期真的会写”：`SettingsLock` 这种「登记 + 节流回写」的模式，
   必须确认登记点也在 tick 闭包内，否则是假周期。**这是本次最重要的教训。**
+
+---
+
+## 2026-12-07 新增：CORE 纳入 com.clipbridge.app.debug（发版）
+
+**需求**：把 `com.clipbridge.app.debug` 加入源码 CORE 名单，重建 dex，同步母版并重打母版包。
+
+**改动**
+- `core/BuiltinPackages.kt`：CORE 由 9 项变 10 项，新增 `com.clipbridge.app.debug`（置于「保活/守护类工具」段首）。
+  单一真源生效：HMA / OOM / Doze / 保活 / 多任务锁 / hmspush / tricky_store 全部自动覆盖，无第二处需要改。
+- 设备侧确认该包已安装：`/data/system/packages.list` 有 `com.clipbridge.app.debug 10462 1 /data/user/0/...`。
+
+**构建**（ARM64 proot 只能走 Kotlin + d8，不走 assembleRelease）
+```
+./gradlew :app:compileReleaseKotlin --console=plain --no-daemon   # BUILD SUCCESSFUL 34s, 188 classes
+bash tools/make_dex.sh                                            # d8 直出
+```
+- 产物：`build/dexout/classes.dex` → 拷贝到仓库根 `Main.dex`
+- 大小 `2975080` B（旧 `2975056`，差 24 B = 包名字符数），md5 `5a164dad9260868583c70d49fa04d6d7`
+- 校验：Adler32 头 = 计算值 `0x760f7074`，`file_size` 字段 = 实际长度，`type_ids` 仍 1813（无类增删），
+  含 `com.clipbridge.app.debug` / `com.catchingnow.np` / `com.byyoung.setting` / `HttpBackend`
+
+**提交**
+- `02ad486` feat: 将 com.clipbridge.app.debug 纳入 CORE 名单
+- `f49ff90` chore: 更新 Main.dex（CORE 新增 com.clipbridge.app.debug）
+
+**母版与打包**
+- 母版 `/sdcard/Download/Files/ZhangProtect-Android/Main.dex` = `5a164dad…`
+- `sh pack.sh`（母版自包含 tools/python3）：114 文件 / 729.4 MB 源，SHA256 全部一致，耗时 39s
+- 产物 `/sdcard/Download/Files/ZhangProtect-Android.zip`
+  - 大小 `537011650` B
+  - SHA256 `b7c2784b95652ab7256497c8e4c6f8a106f66197f2ddf70c41bf1cf2ed42dde5`
+  - zip 内 `Main.dex` md5 = `5a164dad…`，含 `com.clipbridge.app.debug`
+  - `module.prop` 已被 pack.sh 归一化为 `⚪ ZhangProtect｜自检未运行`（预期行为）
+
+**未做**
+- 未把新 dex 刷入设备运行目录（`/data/adb/modules/Zhang` 与 `/data/adb/Zhang` 仍为 `363fdca9…`），
+  按约定由用户手动刷入 zip 或执行部署脚本；本次只完成源码、构建、母版与打包。

@@ -229,6 +229,33 @@ object AccessibilityGrant {
         return ok
     }
 
+    /**
+     * 用「已学习」的组件路径直接恢复，**不做任何组件探测**。
+     *
+     * ## 为什么必须有（2026-12-08 真机事故）
+     *
+     * 保活 tick 每 15 秒遍历几十个内置包。原实现每个掉线包都走 [enable]
+     * → [probeComponents]（`cmd package dump`，重命令，8 秒超时）。一轮下来
+     * 远超 20 分钟，`tickCount` 开机 53 分钟仍是 0 —— 模块永远跑不完
+     * 一轮，等于完全失效（线程实测卡在 ShellExecutor 闸门）。
+     *
+     * 路径表 `a11y_keepalive.paths` 里已经有学习值，恢复只需要一次
+     * `settings put`（轻命令），几十毫秒即可完成。
+     */
+    fun restoreByKnownPath(pkg: String, path: String): Boolean {
+        val norm = normalizeComponent(path)
+        if (norm.isEmpty()) return false
+        val current = listComponents()
+        if (current.contains(norm)) {
+            ensureMasterSwitch()
+            return true
+        }
+        writeServices((current + norm).distinct())
+        val ok = isServiceEnabled(pkg)
+        if (ok) ensureMasterSwitch()
+        return ok
+    }
+
     fun enableAll(pkgs: List<String>): Map<String, Boolean> =
         pkgs.associateWith { enable(it) }
 

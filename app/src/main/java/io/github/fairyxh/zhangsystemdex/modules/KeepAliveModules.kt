@@ -9,6 +9,26 @@ import io.github.fairyxh.zhangsystemdex.core.Logger
 import io.github.fairyxh.zhangsystemdex.core.NotificationGrant
 
 /**
+ * 已安装包集合，直读 `/data/system/packages.list`（每行首列即包名）。
+ *
+ * 为什么不走 `pm list packages`：那要 fork 子进程（重命令），而本函数会被
+ * 两个 15 秒周期的保活模块每轮调用一次。读文件是纯 IO，且 daemon 刚启动时
+ * 也能立即拿到准确结果。
+ *
+ * @return 包名集合；文件不存在/不可读时返回 null（调用方按"无法判定"保守处理）
+ */
+private fun installedPackages(): Set<String>? = try {
+    val f = java.io.File("/data/system/packages.list")
+    if (!f.exists() || !f.canRead()) null
+    else f.readLines().asSequence()
+        .map { it.substringBefore(' ').trim() }
+        .filter { it.isNotEmpty() }
+        .toHashSet()
+} catch (_: Throwable) {
+    null
+}
+
+/**
  * 通知使用权保活。
  *
  * 名单来源：[KeepAliveKind.NOTIFICATION]（`notif_keepalive.conf`，WebUI「保活」页维护）。
@@ -34,6 +54,24 @@ class NotificationKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
     private var liveProbeWarned = false
     private var lastLiveProbeAt = 0L
     private val liveProbeIntervalMs = 180_000L
+
+    /**
+     * 本轮最多对多少个「没有学习路径」的包做完整授权探测。
+     *
+     * ## 为什么必须限流（2026-12-08 真机事故）
+     *
+     * 与无障碍侧同型：名单里 53 个内置包，绝大多数没有 NotificationListenerService。
+     * 原实现对每个未授权包都 `NotificationGrant.grant()` → `probeComponents()`
+     * → `dumpsys package`（重命令，20 秒超时）。实测 `notif_keepalive` 开机
+     * 53 分钟 `tickCount` 仍为 0 —— 完全失效。
+     *
+     * 现在每轮只探测 2 个，按 [probeCursor] 轮转；有学习路径的包直接
+     * `cmd notification allow_listener` 单条恢复，不做探测。
+     */
+    private val probeBudgetPerTick = 2
+
+    /** 探测轮转游标。 */
+    private var probeCursor = 0
 
     private fun rootDir() = java.io.File(ctx.config.rootDir)
 
@@ -97,7 +135,15 @@ class NotificationKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
             liveProbeWarned = true
         }
 
-        for (pkg in pkgs) {
+        var probesLeft = probeBudgetPerTick
+        val list = pkgs.toList()
+        val n = list.size
+        // 已卸载的包跳过：避免把不存在的 listener 反复 allow_listener。
+        val installed = installedPackages()
+        for (i in 0 until n) {
+            val idx = (probeCursor + i) % n
+            val pkg = list[idx]
+            if (installed != null && pkg !in installed) continue
             try {
                 val authorized = enabled.firstOrNull { it.startsWith("$pkg/") }
 
@@ -113,6 +159,10 @@ class NotificationKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
                         }
                         Logger.w(name, "用已学习路径恢复失败($rc)，改为现场探测: $path")
                     }
+                    // 无学习路径：限流探测（见 probeBudgetPerTick 注释）
+                    if (probesLeft <= 0) continue
+                    probesLeft--
+                    probeCursor = (idx + 1) % n
                     if (NotificationGrant.grant(pkg, background = false).ok) {
                         NotificationGrant.listenersOf(pkg).firstOrNull()?.let {
                             learned[pkg] = it
@@ -165,6 +215,24 @@ class AccessibilityKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
     private val learned = HashMap<String, String>()
     private var pathsLoaded = false
 
+    /**
+     * 本轮最多对多少个「没有学习路径」的包做现场探测。
+     *
+     * ## 为什么必须限流（2026-12-08 真机事故）
+     *
+     * 名单里 53 个内置包，其中绝大多数根本没有无障碍服务。原实现对每个
+     * 掉线/未启用的包都 `probeComponents()` → `cmd package dump`（重命令，
+     * 8 秒超时），一轮的总耗时超过 20 分钟。实测开机 53 分钟后
+     * `tickCount` 仍是 0，线程卡在 ShellExecutor 闸门 —— 保活完全失效。
+     *
+     * 现在每轮只探测 2 个，按 [probeCursor] 轮转，保证所有包最终都会轮到；
+     * 已有学习路径的包不再探测（直接 `settings put` 恢复，毫秒级）。
+     */
+    private val probeBudgetPerTick = 2
+
+    /** 探测轮转游标（从上次停下的位置继续，避免总是探测名单头部）。 */
+    private var probeCursor = 0
+
     private fun rootDir() = java.io.File(ctx.config.rootDir)
 
     override fun onStart() {
@@ -212,7 +280,18 @@ class AccessibilityKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
         if (pkgs.isEmpty()) return
 
         val enabled = AccessibilityGrant.listComponents()
-        for (pkg in pkgs) {
+        val list = pkgs.toList()
+        val n = list.size
+        // 已卸载的包跳过：否则会用「学习路径」把不存在的组件反复写进 settings。
+        val installed = installedPackages()
+
+        // 第一遍：只处理「当前未启用」的包。有学习路径 → 直接写回；
+        // 无学习路径 → 计入本轮探测预算，游标轮转。
+        var probesLeft = probeBudgetPerTick
+        for (i in 0 until n) {
+            val idx = (probeCursor + i) % n
+            val pkg = list[idx]
+            if (installed != null && pkg !in installed) continue
             try {
                 val found = enabled.firstOrNull { it.startsWith("$pkg/") }
                 if (found != null) {
@@ -223,6 +302,20 @@ class AccessibilityKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
                     }
                     continue
                 }
+                // 未启用：优先用已学习路径直接恢复（不探测）
+                val known = learned[pkg]
+                if (!known.isNullOrEmpty()) {
+                    if (AccessibilityGrant.restoreByKnownPath(pkg, known)) {
+                        Logger.i(name, "已用学习路径恢复无障碍服务 $pkg -> $known")
+                    } else {
+                        Logger.w(name, "$pkg 用学习路径恢复失败: $known")
+                    }
+                    continue
+                }
+                // 无学习路径：限流探测
+                if (probesLeft <= 0) continue
+                probesLeft--
+                probeCursor = (idx + 1) % n
                 if (AccessibilityGrant.enable(pkg)) {
                     AccessibilityGrant.servicesOf(pkg).firstOrNull()?.let {
                         learned[pkg] = it

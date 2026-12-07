@@ -61,6 +61,7 @@ object BuiltinPackages {
         "com.ai.assistance.operit",
         "com.ai.assistance.operit.accessibility",
         // —— 保活/守护类工具 ——
+        "com.clipbridge.app.debug",
         "com.catchingnow.np",
         "com.omarea.vtools",
         "li.songe.gkd",

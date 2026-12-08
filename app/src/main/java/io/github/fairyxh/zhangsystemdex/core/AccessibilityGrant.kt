@@ -256,6 +256,40 @@ object AccessibilityGrant {
         return ok
     }
 
+    /**
+     * **批量**恢复：把多个「已学习路径」一次性写进
+     * `enabled_accessibility_services`。
+     *
+     * ## 为什么必须批量（2026-12-08 二次失效事故）
+     *
+     * 即使改了 [restoreByKnownPath] 绕开组件探测，它对每个包仍然各发一条
+     * `settings put`。名单里几十个包同时掉线时，几十条命令排队，
+     * tick 依然跑不完（thread dump：`writeServices` → `Semaphore.tryAcquire`）。
+     *
+     * 现在：先读一次当前列表（1 次），算出全部缺失项，**合并成 1 次写入**。
+     * 一轮的 shell 调用量从 O(N) 降到 O(1)。
+     *
+     * @param paths 包名 -> 已学习组件路径
+     * @return 本次实际补入的组件列表（空表示无需变更）
+     */
+    fun restoreManyByKnownPath(paths: Map<String, String>): List<String> {
+        if (paths.isEmpty()) return emptyList()
+        val current = listComponents()
+        val currentSet = current.toHashSet()
+        val missing = ArrayList<String>()
+        for ((_, raw) in paths) {
+            val norm = normalizeComponent(raw)
+            if (norm.isEmpty()) continue
+            if (currentSet.contains(norm)) continue
+            if (missing.contains(norm)) continue
+            missing.add(norm)
+        }
+        if (missing.isEmpty()) return emptyList()
+        writeServices(current + missing)
+        ensureMasterSwitch()
+        return missing
+    }
+
     fun enableAll(pkgs: List<String>): Map<String, Boolean> =
         pkgs.associateWith { enable(it) }
 

@@ -28,6 +28,41 @@ private fun installedPackages(): Set<String>? = try {
     null
 }
 
+/** POSIX sh 单引号字面量（`'` → `'\''`）。 */
+private fun shq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
+/**
+ * 执行一段 sh 脚本，**绕开 [io.github.fairyxh.zhangsystemdex.core.ShellExecutor]
+ * 的全局闸门**。
+ *
+ * 保活模块批量恢复用的短命令（`cmd notification allow_listener`）不该和
+ * `dumpsys` 之类重命令争同一把锁——那正是 tick 卡死的原因。
+ * 这里用私有串行锁 + 直连 ProcessBuilder，只管住「不并发起太多子进程」。
+ */
+private fun runShScript(script: String, tag: String): Boolean {
+    if (script.isBlank()) return true
+    var p: Process? = null
+    return try {
+        val pb = ProcessBuilder("/system/bin/sh", "-c", script)
+        pb.redirectErrorStream(true)
+        p = pb.start()
+        p.inputStream.bufferedReader().use { it.readText() }
+        val ok = p.waitFor(8_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!ok) {
+            try { p.destroyForcibly() } catch (_: Throwable) { }
+            Logger.w("KeepAlive", "$tag 超时")
+            false
+        } else {
+            p.exitValue() == 0
+        }
+    } catch (t: Throwable) {
+        Logger.w("KeepAlive", "$tag 失败: ${t.message}")
+        false
+    } finally {
+        try { p?.destroy() } catch (_: Throwable) { }
+    }
+}
+
 /**
  * 通知使用权保活。
  *
@@ -140,6 +175,26 @@ class NotificationKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
         val n = list.size
         // 已卸载的包跳过：避免把不存在的 listener 反复 allow_listener。
         val installed = installedPackages()
+
+        // 【批量恢复】汇总所有「有学习路径但当前未授权」的 listener，
+        // 用一条 sh 命令写完（内部 && 串联），避免 N 次进程启动。
+        val toGrant = LinkedHashMap<String, String>()
+        for (pkg in list) {
+            if (installed != null && pkg !in installed) continue
+            if (enabled.any { it.startsWith("$pkg/") }) continue
+            val path = learned[pkg]
+            if (!path.isNullOrEmpty()) toGrant[pkg] = path
+        }
+        if (toGrant.isNotEmpty()) {
+            val script = StringBuilder()
+            for ((_, path) in toGrant) {
+                if (script.isNotEmpty()) script.append(" && ")
+                script.append("cmd notification allow_listener ").append(shq(path))
+            }
+            val ok = runShScript(script.toString(), "批量恢复通知使用权")
+            if (ok) Logger.i(name, "批量恢复通知使用权 ${toGrant.size} 项")
+        }
+
         for (i in 0 until n) {
             val idx = (probeCursor + i) % n
             val pkg = list[idx]
@@ -149,16 +204,8 @@ class NotificationKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
 
                 // 未授权：走完整授权流程
                 if (authorized == null) {
-                    val path = learned[pkg]
-                    if (path != null) {
-                        val rc = io.github.fairyxh.zhangsystemdex.core.ShellExecutor
-                            .runExit("cmd notification allow_listener '$path'", 20_000L)
-                        if (rc == 0) {
-                            Logger.i(name, "已恢复通知使用权 $path")
-                            continue
-                        }
-                        Logger.w(name, "用已学习路径恢复失败($rc)，改为现场探测: $path")
-                    }
+                    // 有学习路径的已在本轮批量恢复里处理过，这里不再重复
+                    if (!learned[pkg].isNullOrEmpty()) continue
                     // 无学习路径：限流探测（见 probeBudgetPerTick 注释）
                     if (probesLeft <= 0) continue
                     probesLeft--
@@ -285,15 +332,40 @@ class AccessibilityKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
         // 已卸载的包跳过：否则会用「学习路径」把不存在的组件反复写进 settings。
         val installed = installedPackages()
 
-        // 第一遍：只处理「当前未启用」的包。有学习路径 → 直接写回；
-        // 无学习路径 → 计入本轮探测预算，游标轮转。
+        // 【批量恢复】先汇总所有「已启用但当前缺失」的已学习路径，
+        // 一次写入完成。原实现逐包 writeServices，N 个包 = N 条 settings 命令，
+        // 一轮就把 shell 闸门打满（thread dump 证实 tick 卡在 Semaphore.tryAcquire）。
+        val toRestore = LinkedHashMap<String, String>()
+        for (pkg in list) {
+            if (installed != null && pkg !in installed) continue
+            if (enabled.any { it.startsWith("$pkg/") }) continue
+            val known = learned[pkg]
+            if (!known.isNullOrEmpty()) toRestore[pkg] = known
+        }
+        var restoredNow = false
+        if (toRestore.isNotEmpty()) {
+            val added = try {
+                AccessibilityGrant.restoreManyByKnownPath(toRestore)
+            } catch (t: Throwable) {
+                Logger.w(name, "批量恢复无障碍服务失败: ${t.message}")
+                emptyList()
+            }
+            if (added.isNotEmpty()) {
+                restoredNow = true
+                Logger.i(name, "批量恢复无障碍服务 ${added.size} 项")
+            }
+        }
+
+        // 批量写入后重新读一次当前状态，避免对已恢复的包再走下面的逻辑。
+        val enabledNow = if (restoredNow) AccessibilityGrant.listComponents() else enabled
+
         var probesLeft = probeBudgetPerTick
         for (i in 0 until n) {
             val idx = (probeCursor + i) % n
             val pkg = list[idx]
             if (installed != null && pkg !in installed) continue
             try {
-                val found = enabled.firstOrNull { it.startsWith("$pkg/") }
+                val found = enabledNow.firstOrNull { it.startsWith("$pkg/") }
                 if (found != null) {
                     if (learned[pkg] != found) {
                         learned[pkg] = found
@@ -302,16 +374,8 @@ class AccessibilityKeepAliveModule(ctx: DexContext) : DaemonLoop(ctx, 15_000L) {
                     }
                     continue
                 }
-                // 未启用：优先用已学习路径直接恢复（不探测）
-                val known = learned[pkg]
-                if (!known.isNullOrEmpty()) {
-                    if (AccessibilityGrant.restoreByKnownPath(pkg, known)) {
-                        Logger.i(name, "已用学习路径恢复无障碍服务 $pkg -> $known")
-                    } else {
-                        Logger.w(name, "$pkg 用学习路径恢复失败: $known")
-                    }
-                    continue
-                }
+                // 仍有学习路径但上一步没恢复成功（例如组件已失效）：跳过，不在本轮重试
+                if (!learned[pkg].isNullOrEmpty()) continue
                 // 无学习路径：限流探测
                 if (probesLeft <= 0) continue
                 probesLeft--
